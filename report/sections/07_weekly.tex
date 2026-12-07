@@ -1,0 +1,80 @@
+\section{Weekly context: a data-guided extension of the inputs}
+\label{sec:weekly}
+
+Section~\ref{sec:eda} showed that a facility's day closely resembles the same weekday one week earlier, and
+Section~\ref{sec:baselines} showed that the rule ``last week's curve, shifted to today's level'' is a strong baseline.
+The tuned core LSTM sees only the current day. This section gives it the week-earlier occupancy
+(Section~\ref{sec:setup}) and changes \textbf{nothing else}: same hyperparameters, seeds and validation origins. The
+comparison isolates the value of the information, not of retuning.
+
+\begin{table}[H]
+\centering\small
+\caption{Core inputs vs the same network with weekly context (validation MAE, three seeds).}
+\label{tab:w0}
+\tabin{tab_weekly_w0}
+\end{table}
+
+Giving the tuned core network last week's occupancy lowers the validation MAE from 0.0284 to \textbf{0.0258} (9\%
+lower). The whole gain is at the long horizons (2 h: 0.0339 $\rightarrow$ 0.0307; 3 h: 0.0434 $\rightarrow$ 0.0369).
+At 30 minutes nothing changes, because the current reading already carries the information that matters. The weekly
+LSTM now beats lag-7 + level (0.0275) at every horizon beyond 30 minutes (Table~\ref{tab:w0}).
+
+\paragraph{Re-checking the input-dependent settings (W1--W2).}
+The weekly inputs change what the network has to learn, so the two settings most tied to the input, history length
+and width, were re-checked under the same adoption rule (Table~\ref{tab:tuning_weekly}). With week-earlier
+information, a long same-day history becomes redundant. A one-hour window ($L=2$) is marginally best (0.0255, a gain
+just above the seed s.d.) and was adopted; width 64 is confirmed. This is the \textbf{final model}.
+
+\begin{table}[H]
+\centering\footnotesize
+\caption{Series W1--W2 on the weekly-context model (validation MAE). Adopted options in bold.}
+\label{tab:tuning_weekly}
+\tabin{tab_tuning_weekly}
+\end{table}
+
+\paragraph{MLP and architecture.}
+The MLP baseline is trained with the same inputs, hyperparameters and seeds as the LSTM, using two hidden ReLU layers
+of the same width. Comparing MLP and LSTM \emph{within} each input set separates the effect of the architecture from
+the effect of the information (Table~\ref{tab:val_compare}).
+
+\begin{table}[H]
+\centering\small
+\caption{Validation MAE of all models. Neural models: mean over three seeds, with the seed s.d.\ of the
+horizon-averaged MAE.}
+\label{tab:val_compare}
+\tabin{tab_val_compare}
+\end{table}
+
+\paragraph{Statistical comparison.}
+Differences between models are assessed with a paired \textbf{cluster bootstrap} \citep{efron1993}. The unit of resampling is the
+facility-day, because forecasts from the same facility and day are strongly correlated. The 291--300 facility-days of a
+period are resampled with replacement 4,000 times; neural models enter with their per-forecast absolute errors
+averaged over the three seeds. Table~\ref{tab:val_boot} reports the mean difference in MAE and its 95\% percentile
+interval. Bold entries exclude zero.
+
+\begin{table}[H]
+\centering\small
+\caption{Validation: difference in MAE (first model $-$ second; negative = first model better) with 95\%
+cluster-bootstrap intervals over facility-days.}
+\label{tab:val_boot}
+\tabin{tab_val_bootstrap}
+\end{table}
+
+\paragraph{Validation comparison.}
+On validation the final weekly LSTM (0.0255) beats every alternative, and the bootstrap interval excludes zero in every
+case:
+\begin{itemize}
+  \item the core LSTM, by 0.0029 [0.0020, 0.0038];
+  \item lag-7 + level, by 0.0020 [0.0007, 0.0033];
+  \item ridge on the same weekly inputs, by 0.0019;
+  \item the MLP on the same inputs, by 0.0008.
+\end{itemize}
+
+\paragraph{Architecture versus information.}
+With core inputs the MLP and the LSTM are tied (0.0285 vs 0.0284): over windows this short, the recurrence adds
+nothing a flattened window does not already provide. Most of the improvement comes from \emph{information} (core
+$\rightarrow$ weekly inputs: $-0.0029$). A smaller part comes from \emph{architecture} (MLP $\rightarrow$ LSTM on weekly
+inputs: $-0.0008$).
+
+On the basis of validation, the weekly-context LSTM is selected as the final model. Section~\ref{sec:test} tests that
+choice.

@@ -1,0 +1,20 @@
+\begin{tabular}{lrrr}
+\toprule
+model & seed & best epoch & best val score \\
+\midrule
+quantile & 17 & 16 & 0.0098 \\
+quantile & 42 & 29 & 0.0097 \\
+quantile & 123 & 17 & 0.0097 \\
+quantile + mixed & 17 & 24 & 0.0104 \\
+quantile + mixed & 42 & 14 & 0.0105 \\
+quantile + mixed & 123 & 25 & 0.0104 \\
+point (dropout 0.2) & 17 & 26 & 0.0259 \\
+point (dropout 0.2) & 42 & 21 & 0.0259 \\
+point (dropout 0.2) & 123 & 35 & 0.0258 \\
+gaussian & 17 & 31 & $-$2.9955 \\
+gaussian & 42 & 31 & $-$2.9810 \\
+gaussian & 123 & 43 & $-$3.0068 \\
+gaussian & 7 & 37 & $-$2.9761 \\
+gaussian & 2016 & 23 & $-$3.0102 \\
+\bottomrule
+\end{tabular}

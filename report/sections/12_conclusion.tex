@@ -1,0 +1,33 @@
+\section{Conclusion}
+\label{sec:conclusion}
+
+This project built multi-horizon neural forecasters for Birmingham car-park occupancy and studied when their
+uncertainty estimates can be trusted.
+
+\begin{itemize}
+  \item \textbf{Data preparation mattered as much as modelling.} The audit found duplicates from a daylight-saving
+        night, impossible counts, two facilities with too little training history, and, most usefully, a strong weekly
+        periodicity that reshaped the project. A grid representation with left-padding and an observation mask let
+        every comparison use the same forecast origins. A scrambling test confirmed that no validation or test reading
+        influences training.
+  \item \textbf{Tuning improved validation MAE by 11\%.} All of the gain came from representation, loss and
+        regularization: z-score scaling, Huber loss, a bounded output and no dropout. The default capacity and
+        optimizer settings were already adequate, and many alternatives failed.
+  \item \textbf{Information mattered more than architecture.} Last week's occupancy lowered the validation error by a
+        further 10\%, while LSTM and MLP differed by at most 3\%. On the test period, however, a transparent seasonal
+        rule (lag-7 + level) and a ridge regression on the same weekly inputs matched or beat every network. The
+        network's extra flexibility made it sensitive to a failure mode (missing week-earlier data) and to a
+        distribution shift that validation did not reveal. This is the most important practical lesson of the project.
+  \item \textbf{Uncertainty (graduate extension).}
+  \begin{itemize}
+    \item Learned predictive distributions (quantile LSTM with pinball loss, Gaussian LSTM, deep ensemble) widen
+          appropriately with the horizon; MC dropout does not.
+    \item None of them widens enough for degraded inputs unless it was trained on degraded inputs with an observable
+          signal. The mask-aware quantile LSTM then keeps nominal coverage even with half of the readings missing.
+    \item Under the natural December shift every method, post-hoc conformal calibration included, loses 4--8 points
+          of coverage. The widths still rank individual forecasts well by difficulty.
+  \end{itemize}
+\end{itemize}
+
+Overall, a neural forecaster is only as reliable as the conditions its validation data cover. Honest baselines,
+controlled comparisons, and stress tests of the inputs and the regime are what exposed the gaps here.

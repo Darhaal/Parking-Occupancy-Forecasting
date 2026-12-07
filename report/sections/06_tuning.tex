@@ -1,0 +1,159 @@
+\section{Controlled tuning of the core LSTM}
+\label{sec:tuning}
+
+\paragraph{Protocol.}
+Thirteen series of experiments, run in sequence. Each series changes \textbf{one} setting and holds every other
+setting at the value adopted so far, so later series build on what earlier ones found: a guided coordinate search,
+not a grid. Every option is trained with the three seeds $\{17, 42, 123\}$. The selection criterion is the validation
+MAE averaged over the four horizons.
+
+\paragraph{Adoption rule.}
+Three seeds give a usable but noisy estimate. An option replaces the current setting only if it lowers the mean
+validation MAE by more than the seed-to-seed standard deviation of the current setting. Otherwise the current setting
+is kept, since the difference cannot be told apart from seed noise. This \textbf{one-standard-deviation rule} keeps
+tuning from chasing noise and favours the configuration already in hand. Options that lose stay in the tables; they
+are the unsuccessful experiments.
+
+The series cover every item the project lists: normalization, loss, output activation, history length, width, depth,
+dropout, weight decay, learning rate, schedule, batch size, initialization and embedding size. Early stopping and the
+number of epochs are studied in Section~\ref{sec:es}. Table~\ref{tab:tuning} gives every result,
+Figure~\ref{fig:tuning} shows them graphically, and Table~\ref{tab:trail} traces the adopted path.
+
+\begin{table}[p]
+\centering\footnotesize
+\caption{All thirteen controlled series (validation MAE in rate units, mean over three seeds; s.d.\ across seeds of
+the horizon-averaged MAE; mean best epoch). The adopted option of each series is in bold.}
+\label{tab:tuning}
+\tabin{tab_tuning_core}
+\end{table}
+
+\begin{figure}[p]
+\centering
+\includegraphics[width=\textwidth]{fig_tuning}
+\caption{The thirteen series. Orange: adopted option (mean $\pm$ s.d.\ over three seeds); blue: other options; grey:
+individual seeds.}
+\label{fig:tuning}
+\end{figure}
+
+\subsection{Results of the series}
+
+\paragraph{E1, normalization.}
+Dividing by capacity alone is not the best scaling. Z-scoring the rate (training mean 0.48, s.d.\ 0.28) lowers the
+validation MAE from 0.0320 to 0.0303, and it makes training far more stable across seeds (s.d.\ 0.0001 vs 0.0013). The
+information is identical. Z-scoring centres the inputs and stretches the targets by a factor of about 3.6, so the
+output layer works on a better-conditioned scale. \textbf{Raw counts fail, as expected} (0.0406), the clearest
+unsuccessful experiment of the series. Targets range from 0 to 4,675 spaces, so the loss is dominated by the largest
+car parks and the small ones are effectively ignored; convergence also takes almost three times as many epochs.
+\emph{Adopted: z-score.}
+
+\paragraph{E2, loss.}
+Training on a loss closer to the scoring rule helps a little: L1 and Huber both beat MSE (0.0299 and 0.0297 vs
+0.0303). Huber was adopted. It matches L1 at the long horizons, and its seed-to-seed spread is three times smaller
+(0.0002 vs 0.0006), because its gradient shrinks near zero error instead of staying constant. L1 is best at
+30 minutes (0.0139), where errors are small.
+
+\paragraph{E3, output activation.}
+The bounded output, a sigmoid applied in rate space and mapped back to the model's units, lowers the mean MAE from
+0.0297 to 0.0292. The whole gain is at the 2- and 3-hour horizons (3 h: 0.0441 vs 0.0461). Long-horizon forecasts are
+the ones that drift toward the physical limits of full or nearly empty facilities, and a bounded output can never
+forecast above 100\% or below 0\%. It is marginally worse at 30 minutes, but the overall gain exceeds the seed noise.
+\emph{Adopted: sigmoid.}
+
+\paragraph{E4--E6, memory and capacity.}
+\begin{itemize}
+  \item \emph{History length.} Longer history helps up to three hours. A one-hour window ($L=2$) costs 0.0016 of MAE,
+        mostly at the long horizons, while $L=6$ and $L=8$ are indistinguishable (0.0292 each).
+  \item \emph{Width.} It matters below 64 units (16 units: 0.0311). Doubling to 128 gains less than the seed noise
+        (0.0289 vs 0.0292, s.d.\ 0.0003--0.0009).
+  \item \emph{Depth.} A second LSTM layer also gains less than the seed noise, and a third is slightly worse. With
+        about 13,600 training windows and a 26,000-parameter model, extra capacity has nothing left to explain.
+\end{itemize}
+The one-standard-deviation rule kept the simpler settings ($L=6$, 64 units, one layer). These are the clearest cases
+where an option with a lower mean was \emph{not} adopted.
+
+\paragraph{E7, dropout.}
+Dropout \emph{hurts}. Removing it lowers the MAE from 0.0292 to 0.0284, and $p=0.2$--0.3 are worse still
+(0.0297--0.0298). Early stopping already prevents overfitting in this small network, so the noise dropout injects
+costs more than its regularization gains. This is an unsuccessful regularizer here, and the final point models use no
+dropout. The MC-dropout model of Section~\ref{sec:ext} is retrained with $p=0.2$, because that method needs dropout.
+
+\paragraph{E8, weight decay.}
+Weight decay makes no measurable difference (all four options 0.0284). Decoupled weight decay shrinks the weights by a
+factor $1-\eta\lambda$ per step. With $\eta=10^{-3}$, $\lambda\le10^{-2}$ and about 3,500 steps before early stopping,
+the cumulative shrinkage is below 4\%, too little to regularize. Early stopping does the regularizing.
+
+\paragraph{E9--E11, optimization.}
+The defaults survive.
+\begin{itemize}
+  \item \emph{Learning rate.} $10^{-3}$ is best (0.0284). $3\times10^{-3}$ and $10^{-2}$ converge faster (best epoch
+        19--25 instead of 33) and are nearly as good. $3\times10^{-4}$ is clearly worse (0.0299): learning is so slow
+        that early stopping, which watches a noisy validation curve, halts before the model has converged.
+  \item \emph{Schedule.} Cosine annealing is indistinguishable from a constant rate (0.0286). Reduce-on-plateau is an
+        unsuccessful experiment (0.0296): the epoch-to-epoch validation noise (Section~\ref{sec:es}) triggers its
+        learning-rate cuts too early, and training effectively stops around epoch 23.
+  \item \emph{Batch size.} Batches of 32 and 64 give similar means but two to four times the seed variance. A batch of
+        256 halves the number of updates per epoch and ends worse (0.0293). 128 is kept.
+\end{itemize}
+
+\paragraph{E12, initialization.}
+The orthogonal initialization with forget-gate bias~1 \citep{jozefowicz2015} is another unsuccessful experiment
+(0.0293 vs 0.0284). The recipe exists to ease gradient flow through long sequences. Windows here have at most eight
+steps, so there is no vanishing-gradient problem to solve, and the different starting point simply ends in a slightly
+worse solution.
+
+\paragraph{E13, embedding dimension.}
+Four dimensions are best. Two are too few to separate 28 facility profiles (0.0295). Eight and sixteen add
+parameters that 13,600 windows cannot pin down; dimension 8 is the most seed-sensitive setting in the whole study
+(s.d.\ 0.0017).
+
+\begin{table}[H]
+\centering\small
+\caption{Tuning path: for each series, the starting setting, the option with the lowest mean, and the setting
+adopted under the one-standard-deviation rule.}
+\label{tab:trail}
+\tabin{tab_tuning_trail}
+\end{table}
+
+\paragraph{Summary of tuning.}
+Validation MAE fell from 0.0320 (reference) to \textbf{0.0284}, an 11\% reduction. All four adopted changes concern
+representation, loss and regularization: z-score scaling, Huber loss, bounded output, no dropout. None concerns
+capacity or the optimizer. The losing options remain in Table~\ref{tab:tuning} as the unsuccessful experiments: raw
+counts, the plateau schedule, orthogonal initialization, larger embeddings, dropout, weight decay and extra depth. The
+seed s.d.\ is about 0.0003, so differences below roughly 0.0005 are noise. The one-standard-deviation rule refused
+three options with marginally lower means ($L=8$, 128 units, two layers).
+
+Even tuned, the core LSTM (0.0284) does \textbf{not} beat lag-7 + level (0.0275). It wins at 1 hour (0.0211 vs 0.0226)
+but loses at 2 and 3 hours (3 h: 0.0434 vs 0.0397). No hyperparameter setting makes up for information the model does
+not see.
+
+\subsection{Early stopping and the number of epochs}
+\label{sec:es}
+Every run above used early stopping (patience 15, at most 150 epochs). To see what it buys, the tuned configuration was
+retrained for the full 150 epochs \textbf{without} early stopping, keeping the final-epoch weights
+(Figure~\ref{fig:es}, Table~\ref{tab:es}).
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\textwidth]{fig_early_stopping}
+\caption{Training loss and validation MAE over 150 epochs without early stopping. Dots: early-stopped checkpoints;
+vertical rules: where early stopping halted.}
+\label{fig:es}
+\end{figure}
+
+\begin{table}[H]
+\centering\small
+\caption{Early stopping vs a fixed budget of 150 epochs (validation MAE).}
+\label{tab:es}
+\tabin{tab_early_stopping}
+\end{table}
+
+Without early stopping the training loss keeps falling for all 150 epochs, but the validation MAE stops improving after
+about 30 epochs and then wanders.
+\begin{itemize}
+  \item \emph{Overfitting.} The final 150-epoch models are 4--9\% worse (0.0293--0.0310) than the early-stopped
+        checkpoints (0.0282--0.0287).
+  \item \emph{Patience.} The best value seen anywhere in the long runs (0.0281--0.0285) matches the early-stopped one,
+        so a patience of 15 epochs loses nothing.
+  \item \emph{Noise.} The validation curve jumps by about $\pm0.002$ from epoch to epoch. Picking its minimum therefore
+        flatters the validation score slightly, one more reason to confirm everything on the untouched test period.
+\end{itemize}

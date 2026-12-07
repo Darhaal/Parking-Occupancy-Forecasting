@@ -1,0 +1,135 @@
+\section{Final test evaluation (point forecasts)}
+\label{sec:test}
+
+The configurations are now frozen:
+\begin{itemize}
+  \item the tuned core LSTM and the final weekly-context LSTM;
+  \item the two MLPs, with the same inputs and hyperparameters as their LSTM counterparts;
+  \item the two ridge models, with $\alpha$ selected on validation;
+  \item the deterministic baselines.
+\end{itemize}
+Each is evaluated \textbf{once} on the test period, 9--19 December: 2,623 forecast origins from 291 facility-days.
+Neural models are reported as the mean $\pm$ standard deviation over the three seeds.
+
+\begin{table}[H]
+\centering\small
+\caption{Test MAE by horizon.}
+\label{tab:test}
+\tabin{tab_test}
+\end{table}
+
+\begin{table}[H]
+\centering\small
+\caption{Test RMSE by horizon (neural models: mean over seeds).}
+\label{tab:test_rmse}
+\tabin{tab_test_rmse}
+\end{table}
+
+\begin{table}[H]
+\centering\small
+\caption{Test: difference in MAE (first model $-$ second; negative = first model better) with 95\%
+cluster-bootstrap intervals over facility-days. Bold entries exclude zero.}
+\label{tab:test_boot}
+\tabin{tab_test_bootstrap}
+\end{table}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.85\textwidth]{fig_test_horizon}
+\caption{Test MAE by horizon for the key models.}
+\label{fig:test_horizon}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\textwidth]{fig_test_breakdown}
+\caption{Test MAE (mean over horizons) by forecast origin (left) and by facility (right).}
+\label{fig:test_breakdown}
+\end{figure}
+
+\begin{table}[H]
+\centering\small
+\caption{Test MAE (mean over horizons) by day type, test week, and availability of the week-earlier values.}
+\label{tab:test_breakdown}
+\tabin{tab_test_breakdown}
+\end{table}
+
+\paragraph{Post-hoc diagnosis.}
+This diagnosis is not used for any modelling decision. The breakdown in Table~\ref{tab:test_breakdown} points to the
+origins whose week-earlier values were missing. The four empty calendar days include 3--4 December, so on
+\textbf{Saturday 10 and Sunday 11 December} every weekly feature falls back to the training-period profile. Some
+facilities also have gaps of their own. In total, 21.1\% of test origins have at least one week-earlier value replaced
+by the fallback, against 19.2\% of training origins and only 1.8\% of validation origins.
+Table~\ref{tab:test_posthoc} repeats the comparison on the 2,070 test origins whose week-earlier values were all
+observed.
+
+\begin{table}[H]
+\centering\small
+\caption{Post-hoc: test origins with all week-earlier values observed (2,070 of 2,623). Difference in MAE with 95\%
+cluster-bootstrap intervals.}
+\label{tab:test_posthoc}
+\tabin{tab_test_posthoc}
+\end{table}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\textwidth]{fig_test_examples}
+\caption{Forecast trajectories from origins 09:00, 11:00 and 13:00 on two test facility-days (mean over seeds).}
+\label{fig:test_examples}
+\end{figure}
+
+\begin{table}[H]
+\centering\small
+\caption{Validation vs test MAE (mean over horizons). Mean occupancy at the forecast targets: train 0.545,
+validation 0.616, test 0.596.}
+\label{tab:shift}
+\tabin{tab_shift}
+\end{table}
+
+\subsection{What the test period shows}
+\begin{enumerate}
+  \item \textbf{The final model does not win on test.}
+  \begin{itemize}
+    \item The weekly LSTM, clearly best on validation, reaches an MAE of 0.0330 on test.
+    \item That is not significantly different from the core LSTM ($+0.0009$ $[-0.0007, +0.0023]$).
+    \item It is worse than lag-7 + level ($+0.0027$ $[+0.0013, +0.0041]$) and than ridge on the same weekly inputs
+          ($+0.0028$).
+    \item The two simplest weekly methods are the best point forecasters on test (0.0302--0.0303).
+    \item The networks still cut the persistence error threefold (core LSTM: $-0.063$ $[-0.069, -0.057]$), and the
+          LSTM still beats the MLP on the same inputs.
+  \end{itemize}
+  \item \textbf{Why: a failure mode that was rare in validation.}
+  \begin{itemize}
+    \item 21\% of test origins rely on the fallback profile, against 1.8\% on validation.
+    \item The fallback reflects October--November levels, while the network had learned to trust its weekly inputs.
+          On these origins the weekly LSTM's error is 0.0485, against 0.0363 for the core LSTM.
+    \item Validation contained almost no fallback cases, so it could not reveal this dependency.
+  \end{itemize}
+  \item \textbf{Where the weekly data exist, the weekly context does help.} On the 2,070 test origins with complete
+        weekly data (Table~\ref{tab:test_posthoc}), the weekly LSTM beats the core LSTM by 0.0022 [0.0009, 0.0035],
+        mostly at 2--3 hours, the same pattern as on validation. Even there it trails lag-7 + level by 0.0016
+        [0.0001, 0.0031].
+  \item \textbf{The learned weekly relationship generalizes worse than the rule} (Table~\ref{tab:shift}).
+  \begin{itemize}
+    \item From validation to test, lag-7 + level and ridge lose about 10\% of their accuracy, the core LSTM 13\%, and
+          the weekly MLP and LSTM 29--32\%.
+    \item The test weeks resemble their previous weeks less closely than the November weeks did (seasonal-naive error
+          +20\%). As Christmas approaches, the network's learned nonlinear mapping from last week to this week
+          extrapolates worse than the transparent level-shift rule.
+    \item The level shift happened between training and validation. The test period is not busier than validation;
+          it is \emph{less regular}.
+  \end{itemize}
+  \item \textbf{Breakdowns} (Figure~\ref{fig:test_breakdown}, Table~\ref{tab:test_breakdown}).
+  \begin{itemize}
+    \item The networks' errors are similar across origin times; persistence suffers most during the morning ramp.
+    \item Weekend errors are higher, partly because both missing-data days fall on a weekend.
+    \item The facilities with the largest errors (\fac{BHMBCCPST01}, \fac{BHMBRCBRG02}, \fac{BHMBCCTHL01}) have
+          pronounced weekend peaks or run at capacity.
+  \end{itemize}
+\end{enumerate}
+
+\paragraph{Lesson.}
+A validation set can only certify decisions for the conditions it represents well. The weekly model's extra input brought an
+extra failure mode, missing week-earlier data, that was rare during validation (1.8\% of origins). Nothing was changed after seeing
+these results. Any fix chosen now, for example a two-weeks-earlier fallback or training with the weekly channel
+randomly hidden, would be tuned on the test set; both are listed as future work.

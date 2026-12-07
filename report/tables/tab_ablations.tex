@@ -1,0 +1,15 @@
+\begin{tabular}{lrrrrrrrr}
+\toprule
+variant & 30 min & 1 h & 2 h & 3 h & mean & s.d. & $\Delta$ vs final & $\Delta$ s.d. \\
+\midrule
+final model & 0.0150 & 0.0208 & 0.0306 & 0.0356 & 0.0255 & 0.0003 & 0.0000 & 0.0000 \\
+no facility embedding & 0.0150 & 0.0208 & 0.0306 & 0.0364 & 0.0257 & 0.0002 & 0.0002 & 0.0001 \\
+one-hot facility instead of embedding & 0.0155 & 0.0213 & 0.0314 & 0.0366 & 0.0262 & 0.0001 & 0.0007 & 0.0003 \\
+no time-of-day features & 0.0151 & 0.0209 & 0.0310 & 0.0382 & 0.0263 & 0.0004 & 0.0008 & 0.0002 \\
+no weekday one-hot & 0.0142 & 0.0202 & 0.0302 & 0.0362 & 0.0252 & 0.0005 & $-$0.0003 & 0.0004 \\
+no observation mask & 0.0150 & 0.0210 & 0.0308 & 0.0362 & 0.0258 & 0.0004 & 0.0002 & 0.0002 \\
+no lag-7 at target slots & 0.0147 & 0.0219 & 0.0353 & 0.0443 & 0.0291 & 0.0001 & 0.0035 & 0.0002 \\
+no lag-7 history channel & 0.0153 & 0.0211 & 0.0317 & 0.0370 & 0.0263 & 0.0005 & 0.0008 & 0.0005 \\
+no weekly context (core inputs) & 0.0152 & 0.0223 & 0.0367 & 0.0463 & 0.0301 & 0.0015 & 0.0046 & 0.0014 \\
+\bottomrule
+\end{tabular}

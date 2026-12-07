@@ -1,0 +1,416 @@
+% =====================================================================================
+%  MTH 5320 - Project 1 presentation (Beamer, 16:9). Compile with pdfLaTeX.
+% =====================================================================================
+\pdfsuppressptexinfo=-1   % keep local file paths out of the PDF
+\documentclass[aspectratio=169,10pt]{beamer}
+
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{amsmath, amssymb}
+\usepackage{appendixnumberbeamer}
+\graphicspath{{figures/}}
+
+
+% ---- look ---------------------------------------------------------------------------
+\definecolor{accent}{HTML}{2A78D6}
+\definecolor{accent2}{HTML}{EB6834}
+\definecolor{ink}{HTML}{0B0B0B}
+\definecolor{ink2}{HTML}{52514E}
+\definecolor{soft}{HTML}{F1F5FB}
+\setbeamercolor{normal text}{fg=ink}
+\setbeamercolor{structure}{fg=accent}
+\setbeamercolor{alerted text}{fg=accent!85!black}
+\setbeamercolor{block title}{fg=white, bg=accent}
+\setbeamercolor{block body}{fg=ink, bg=soft}
+\setbeamerfont{frametitle}{series=\bfseries, size=\Large}
+\setbeamertemplate{navigation symbols}{}
+\setbeamertemplate{itemize items}[circle]
+\setbeamertemplate{enumerate items}[default]
+\setbeamertemplate{blocks}[rounded]
+\setbeamertemplate{frametitle}{%
+  \vspace*{0.35cm}\insertframetitle\par\vspace*{0.05cm}{\color{accent}\rule{1.6cm}{1.6pt}}}
+\setbeamertemplate{footline}{%
+  \hfill{\scriptsize\color{ink2}A.~Okhten \textbullet{} MTH 5320 Project 1\quad
+  \insertframenumber/\inserttotalframenumber}\hspace*{0.55cm}\vspace*{0.3cm}}
+\setlength{\leftmargini}{1.2em}
+
+\newcommand{\hl}[1]{{\color{accent}\bfseries #1}}
+\newcommand{\fac}[1]{\texttt{#1}}
+\newcommand{\faint}[1]{{\color{ink2!70}\footnotesize #1}}
+
+\title{\textbf{Uncertainty-Aware Multi-Horizon\\ Parking Occupancy Forecasting}}
+\author{Artem Okhten}
+\institute{MTH 5320 --- Project 1}
+\date{Fall 2026}
+
+\begin{document}
+
+% -------------------------------------------------------------------------------------
+\begin{frame}[plain]
+\vspace*{1.1cm}
+{\Huge\bfseries\color{ink} Uncertainty-Aware Multi-Horizon\\[4pt] Parking Occupancy Forecasting\par}
+\vspace{0.25cm}{\color{accent}\rule{3cm}{2pt}}\par\vspace{0.5cm}
+{\large Artem Okhten}\par\vspace{0.1cm}
+{\color{ink2} MTH 5320 --- Project 1 \textbullet{} Fall 2026}\par\vspace{0.9cm}
+{\small\color{ink2} UCI \emph{Parking Birmingham} \textbullet{} global LSTM \textbullet{} controlled tuning
+\textbullet{} quantile regression, MC dropout, deep ensembles, conformal calibration}
+\end{frame}
+
+% -------------------------------------------------------------------------------------
+\begin{frame}{Problem and questions}
+\begin{columns}[T]
+\column{0.5\textwidth}
+\textbf{Task}
+\begin{itemize}
+  \item Forecast the \alert{occupancy rate} (occupied / capacity) of \hl{28 car parks}
+  \item Horizons \hl{30 min, 1 h, 2 h, 3 h} from a forecast origin
+  \item One \emph{global} network for all facilities: facility embedding, all 4 horizons in one pass
+\end{itemize}
+\column{0.48\textwidth}
+\textbf{Questions}
+\begin{enumerate}
+  \item \emph{Core:} how well does a global LSTM do, and which choices matter?
+  \item \emph{Data-guided:} does last week's occupancy help?
+  \item \emph{Graduate extension:} do uncertainty estimates become less confident when the \alert{horizon grows}, the
+        \alert{input degrades}, or the \alert{regime shifts}?
+\end{enumerate}
+\end{columns}
+\end{frame}
+
+% -------------------------------------------------------------------------------------
+\begin{frame}{Data and audit}
+\begin{columns}[T]
+\column{0.52\textwidth}
+\small
+\begin{itemize}
+  \item UCI \emph{Parking Birmingham}: \hl{35,717} readings, 30 car parks, Oct 4 -- Dec 19 2016, about every 30 min
+        between 08:00 and 16:30
+  \item \textbf{216 exact duplicates}, clustered on Oct 30, the DST night $\rightarrow$ dropped
+  \item 12 negative counts, 373 readings above capacity (at most 4.1\%) $\rightarrow$ rate clipped to $[0,1]$
+  \item \textbf{Eligibility from training data only}: at least 28 training days $\rightarrow$ \hl{28 facilities};
+        \fac{BHMBRTARC01} (0 days) becomes the cold-start case
+  \item 30-min grid with 18 slots, 08:00 -- 16:30
+\end{itemize}
+\column{0.44\textwidth}
+\textbf{Chronological split}\par\vspace{0.15cm}
+\footnotesize
+\begin{tabular}{llrr}
+\toprule
+ & dates & days & readings \\
+\midrule
+train & Oct 4 -- Nov 25 & 51 & 24,652 \\
+val & Nov 26 -- Dec 8 & 11 & 5,378 \\
+test & Dec 9 -- Dec 19 & 11 & 5,170 \\
+\bottomrule
+\end{tabular}\par\vspace{0.3cm}
+\footnotesize\color{ink2} The level shift begins before the test period: validation is already busier than training
+(mean rate 0.538 vs 0.481).
+\end{columns}
+\end{frame}
+
+% -------------------------------------------------------------------------------------
+\begin{frame}{Key finding of the audit: weekly periodicity}
+\centering
+\includegraphics[width=0.74\linewidth]{fig_weekly_lag}\par
+\raggedright
+\begin{columns}[T]
+\column{0.5\textwidth}
+\begin{itemize}
+  \item A day is \hl{1.7$\times$} closer to the same weekday last week than to yesterday (training data only)
+  \item The proposed core model sees only \emph{same-day} history
+\end{itemize}
+\column{0.46\textwidth}
+\begin{itemize}
+  \item[$\Rightarrow$] add \textbf{seasonal baselines}
+  \item[$\Rightarrow$] add a controlled \textbf{weekly-context} experiment
+\end{itemize}
+\end{columns}
+\end{frame}
+
+% -------------------------------------------------------------------------------------
+\begin{frame}{Evaluation protocol}
+\begin{columns}[T]
+\column{0.5\textwidth}
+\textbf{Forecasting setup}
+\begin{itemize}
+  \item Origins 09:00 -- 13:30; the \alert{same origins} for every horizon and every model
+  \item History window of $L$ slots, left-padded, with an \alert{observation mask}; gaps filled by carrying the last
+        reading forward
+  \item Inputs: rate, mask, time of day, weekday, facility embedding (+ last week's values)
+\end{itemize}
+\column{0.48\textwidth}
+\textbf{No leakage}
+\begin{itemize}
+  \item Scaler and profiles fitted on training only
+  \item \alert{Scrambling test}: replacing every val/test reading with noise leaves the training inputs bit-identical
+  \item 3 seeds everywhere; cluster bootstrap over facility-days
+  \item \alert{Every model frozen before the test period is opened}
+\end{itemize}
+\end{columns}
+\end{frame}
+
+% -------------------------------------------------------------------------------------
+\begin{frame}{Baselines set a high bar}
+\centering\small
+\begin{tabular}{lccccc}
+\toprule
+validation MAE (rate) & 30 min & 1 h & 2 h & 3 h & mean \\
+\midrule
+\textbf{Persistence} & 0.037 & 0.069 & 0.117 & \textbf{0.154} & \textbf{0.094} \\
+\textbf{\color{accent}Lag-7 + level} & \color{accent}0.015 & \color{accent}0.023 & \color{accent}0.033 &
+  \textbf{\color{accent}0.040} & \textbf{\color{accent}0.0275} \\
+\addlinespace
+\faint{Seasonal naive (lag-7)} & \faint{0.050} & \faint{0.051} & \faint{0.053} & \faint{0.054} & \faint{0.052} \\
+\faint{Ridge, core inputs} & \faint{0.015} & \faint{0.027} & \faint{0.051} & \faint{0.069} & \faint{0.040} \\
+\faint{Ridge, weekly inputs} & \faint{0.013} & \faint{0.021} & \faint{0.034} & \faint{0.042} & \faint{0.0274} \\
+\bottomrule
+\end{tabular}
+
+\vspace{0.4cm}
+\begin{block}{Lag-7 + level \quad $\hat y_{t+h} = y^{(-7)}_{t+h} + \big(y_t - y^{(-7)}_t\big)$}
+Last week's curve shifted to today's level: 60\% better than persistence at 30 min, $4\times$ better at 3 h.
+\end{block}
+\end{frame}
+
+% -------------------------------------------------------------------------------------
+\begin{frame}{Controlled tuning of the core LSTM}
+\begin{columns}[T]
+\column{0.52\textwidth}
+\begin{itemize}
+  \item \hl{13 controlled series} $\times$ 3 seeds\\
+        {\footnotesize\color{ink2} adopt a change only if its gain $>$ seed s.d.}
+  \item Validation MAE \hl{0.0320 $\rightarrow$ 0.0284} ($-11\%$)
+  \item Adopted: \alert{z-score}, \alert{Huber loss}, \alert{sigmoid output}, \alert{no dropout}
+  \item Still \textbf{loses to lag-7 + level} at long horizons\\
+        {\footnotesize\color{ink2} 3 h MAE: 0.043 vs 0.040}
+\end{itemize}
+\column{0.43\textwidth}
+\begin{block}{Unsuccessful experiments (kept)}
+\small raw-count targets \textbullet{} dropout \textbullet{} weight decay \textbullet{} reduce-on-plateau
+\textbullet{} orthogonal init \textbullet{} wider / deeper nets \textbullet{} larger embeddings \textbullet{} no early
+stopping (4--9\% worse)
+\end{block}
+\end{columns}
+\end{frame}
+
+% -------------------------------------------------------------------------------------
+\begin{frame}{Weekly context wins on validation}
+\begin{columns}[c]
+\column{0.5\textwidth}
+\begin{itemize}
+  \item Same network + last week's values (history and target slots, with availability masks); nothing else changed
+  \item Validation MAE \hl{0.0284 $\rightarrow$ 0.0255}, all of the gain at 2--3 h
+  \item Beats lag-7 + level by \textbf{0.0020} [0.0007, 0.0033] (cluster bootstrap)
+  \item In this experiment, \alert{information mattered more than architecture}: MLP $\approx$ LSTM on core inputs;
+        LSTM only $-0.0008$ vs MLP on weekly inputs
+\end{itemize}
+\column{0.46\textwidth}
+\textbf{Ablations} (remove one component)\par\vspace{0.15cm}
+\small
+\begin{tabular}{lr}
+\toprule
+removed component & $\Delta$ val MAE \\
+\midrule
+all weekly context & $+0.0046$ \\
+last week at \emph{target} slots & $+0.0035$ \\
+time-of-day features & $+0.0008$ \\
+last week in history steps & $+0.0008$ \\
+facility embedding & $+0.0002$ \\
+observation mask & $+0.0002$ \\
+\bottomrule
+\end{tabular}\par\vspace{0.15cm}
+\footnotesize\color{ink2} With weekly context the embedding is almost redundant.
+\end{columns}
+\end{frame}
+
+% -------------------------------------------------------------------------------------
+\begin{frame}{The test period: a surprise}
+\begin{columns}[c]
+\column{0.6\textwidth}
+\includegraphics[width=\linewidth]{fig_val_vs_test}
+\column{0.38\textwidth}
+\begin{itemize}
+  \item Final weekly LSTM: \hl{0.0330}, \textbf{not significantly different} from the core LSTM (0.0322)
+  \item \alert{Worse than lag-7 + level} (0.0303): $+0.0027$ [0.0013, 0.0041]
+  \item Every network is still $3\times$ better than persistence (0.095)
+\end{itemize}
+\end{columns}
+\end{frame}
+
+% -------------------------------------------------------------------------------------
+\begin{frame}{Why: a failure mode that was rare in validation}
+\begin{columns}[c]
+\column{0.52\textwidth}
+\includegraphics[width=\linewidth]{fig_fallback}
+\column{0.46\textwidth}
+\begin{itemize}
+  \item Dec 3--4 have no data $\Rightarrow$ Dec 10--11 have \alert{no week-earlier values}
+  \item The fallback (training-period profile) is stale in December
+  \item \hl{21\%} of test origins use the fallback vs \hl{1.8\%} in validation
+  \item Where the weekly data exist, weekly beats core by 0.0022 [0.0009, 0.0035] (post-hoc)
+\end{itemize}
+\vspace{0.1cm}
+\begin{block}{Lesson}
+\small Validation can only certify the conditions it represents well.
+\end{block}
+\end{columns}
+\end{frame}
+
+% -------------------------------------------------------------------------------------
+\begin{frame}{Graduate extension: when can uncertainty be trusted?}
+\small
+\textbf{Question:} do uncertainty estimates become less confident when the \alert{horizon grows}, the
+\alert{input degrades}, or the \alert{regime shifts}? \;Measured by interval \textbf{width} \emph{and} \textbf{coverage}.
+
+\vspace{0.3cm}
+\begin{columns}[T]
+\column{0.36\textwidth}
+\begin{block}{Model the predictive spread}
+\footnotesize
+\textbf{Quantile LSTM} (main): 19 quantiles, \alert{custom pinball loss}\\
+mask-aware quantile LSTM\\
+Gaussian LSTM \textbullet{} deep ensemble (5)
+\end{block}
+\column{0.28\textwidth}
+\begin{block}{Epistemic only}
+\footnotesize
+MC dropout\\ 400 stochastic passes
+\end{block}
+\column{0.3\textwidth}
+\begin{block}{Calibration / reference}
+\footnotesize
+CQR (post-hoc conformal)\\
+static residual intervals (cannot react)
+\end{block}
+\end{columns}
+
+\vspace{0.35cm}
+\centering
+$\rho_\tau(y,q)=\max\{\tau(y-q),\,(\tau-1)(y-q)\}$ \qquad
+{\footnotesize\color{ink2} metrics: pinball, coverage, width, interval score, calibration}
+\end{frame}
+
+% -------------------------------------------------------------------------------------
+\begin{frame}{(a) Longer horizon: yes, but not with MC dropout}
+\includegraphics[width=\linewidth]{fig_uq_horizon}
+\begin{itemize}\small
+  \item Quantile, Gaussian and ensemble intervals widen \hl{$\times$2.7--2.8} while the error grows $\times$3.1
+        $\Rightarrow$ coverage stays near nominal (0.77 $\rightarrow$ 0.76)
+  \item MC dropout widens only $\times$1.1 $\Rightarrow$ coverage \alert{0.76 $\rightarrow$ 0.45} at 3 h: it mainly
+        captures epistemic uncertainty and does not adequately represent the growing aleatoric spread
+\end{itemize}
+\end{frame}
+
+% -------------------------------------------------------------------------------------
+\begin{frame}{(b) Degraded inputs: only if the model was trained for it}
+\centering\includegraphics[width=0.8\linewidth]{fig_coverage_degraded}\par\raggedright
+{\scriptsize\color{ink2} The final model uses a 1-hour history: $k=2$ removes the \textbf{entire same-day window}
+(a deliberate stress test). Corruptions are applied to test inputs only.}
+\begin{columns}[T]
+\column{0.5\textwidth}
+\small
+\begin{itemize}
+  \item Standard training: \alert{confident and wrong}. Error $\times$5 at $p=0.5$, width only $\times$1.2--1.6; with no
+        same-day reading, coverage $\approx$ 1\%
+\end{itemize}
+\column{0.48\textwidth}
+\small
+\begin{itemize}
+  \item \textbf{Mask-aware} training: width grows with the error, so coverage stays at \hl{0.77}
+  \item Noise is not flagged by the mask $\Rightarrow$ even then coverage falls to 0.47
+\end{itemize}
+\end{columns}
+\end{frame}
+
+% -------------------------------------------------------------------------------------
+\begin{frame}{(c) Later regime: partially}
+\includegraphics[width=\linewidth]{fig_regime_daily}
+\begin{columns}[T]
+\column{0.5\textwidth}
+\small
+\begin{itemize}
+  \item Validation $\rightarrow$ test: error \hl{$+25$--$32\%$}, width only \hl{$+0$--$11\%$}
+  \item Coverage drops 4--8 pts (quantile LSTM 0.81 $\rightarrow$ 0.77; ensemble 0.86 $\rightarrow$ 0.81)
+\end{itemize}
+\column{0.48\textwidth}
+\small
+\begin{itemize}
+  \item CQR (post-hoc, calibrated on validation): 0.80 $\rightarrow$ 0.76
+  \item Widths still \alert{rank} forecasts: $\rho(\text{width},|\text{error}|)\approx0.5$; the widest 20\% have
+        $6\times$ the error
+\end{itemize}
+\end{columns}
+\end{frame}
+
+% -------------------------------------------------------------------------------------
+\begin{frame}{Conclusions}
+\begin{enumerate}
+  \item \textbf{\large Data quality changed the model.}\\
+        {\small\color{ink2} DST duplicates, train-only eligibility, and the weekly periodicity that led to new
+        baselines and inputs}
+  \item \textbf{\large Information mattered more than architecture.}\\
+        {\small\color{ink2} \ldots yet on test a transparent seasonal rule matched or beat every network}
+  \item \textbf{\large Uncertainty is reliable only under conditions represented in training and calibration.}\\
+        {\small\color{ink2} grows with the horizon; tracks degraded inputs only if trained for them; lags behind
+        regime shift}
+\end{enumerate}
+\vspace{0.2cm}
+\begin{block}{Future work}
+\small robust weekly fallback (two weeks earlier) \textbullet{} rolling-origin evaluation \textbullet{} adaptive
+conformal recalibration \textbullet{} mask-aware training by default \textbullet{} few-shot embeddings for new facilities
+\end{block}
+\end{frame}
+
+% -------------------------------------------------------------------------------------
+\begin{frame}[plain]
+\centering
+\vspace*{2.2cm}
+{\Huge\bfseries Thank you!}\par\vspace{0.3cm}
+{\color{accent}\rule{2.2cm}{2pt}}\par\vspace{0.4cm}
+{\large Questions?}\par
+\vfill
+{\tiny\color{ink2} AI tools (Claude Opus 5.5, GPT-5.6) were used as supporting tools for brainstorming, code review and
+editing; all modelling decisions and conclusions were verified by the author.}
+\vspace*{0.3cm}
+\end{frame}
+
+% =====================================================================================
+\appendix
+
+\begin{frame}{Backup: calibration curves}
+\centering
+\includegraphics[width=0.92\linewidth]{fig_calibration}\par
+{\small Above the diagonal = too wide; below = too narrow. MC dropout is over-confident at every level.}
+\end{frame}
+
+\begin{frame}{Backup: test error by horizon}
+\centering
+\includegraphics[width=0.75\linewidth]{fig_test_horizon}
+\end{frame}
+
+\begin{frame}{Backup: cold-start facility \fac{BHMBRTARC01}}
+\begin{columns}[c]
+\column{0.58\textwidth}
+\includegraphics[width=\linewidth]{fig_coldstart}
+\column{0.4\textwidth}
+\footnotesize
+No training history at all.\par\vspace{0.15cm}
+\begin{tabular}{lr}
+\toprule
+MAE (41 origins) & mean \\
+\midrule
+Persistence & \textbf{0.020} \\
+Core LSTM, neutral embedding & 0.094 \\
+Core LSTM, no facility input & 0.062 \\
+\bottomrule
+\end{tabular}
+
+\vspace{0.3cm}
+The global model depends on knowing the facility; the average embedding is not a ``typical facility''.
+\end{columns}
+\end{frame}
+
+\end{document}

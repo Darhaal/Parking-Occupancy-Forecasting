@@ -1,0 +1,59 @@
+\section{Limitations, unsuccessful approaches, and future work}
+\label{sec:limitations}
+
+\paragraph{Limitations.}
+\begin{itemize}
+  \item \emph{Data.} Eleven weeks, one city, autumn only, daytime (08:00--16:30) only, 28 facilities. The test period
+        is 11 days and includes two days without week-earlier data, so conclusions about the later regime rest on a
+        short window.
+  \item \emph{Evaluation design.}
+  \begin{itemize}
+    \item A single chronological split rather than rolling-origin backtesting, and three seeds per configuration.
+    \item The validation period served for early stopping, tuning, model selection, CQR calibration and the static
+          residuals. Validation scores are therefore optimistic (Section~\ref{sec:es}), and CQR carries no finite-sample
+          coverage guarantee.
+  \end{itemize}
+  \item \emph{Tuning.}
+  \begin{itemize}
+    \item A greedy one-factor-at-a-time search can miss interactions (for example dropout $\times$ width).
+    \item Hyperparameters were tuned for the core model; only history length and width were re-checked for the weekly
+          model.
+    \item The one-hour window adopted in W1 won by a margin barely above noise, and it made the final model fragile to
+          missing recent readings (Section~\ref{sec:robust}).
+  \end{itemize}
+  \item \emph{Features.} There are no holidays, events, weather or prices. The fallback for missing week-earlier values,
+        the training profile, went stale under the December shift.
+\end{itemize}
+
+\paragraph{Unsuccessful approaches.}
+All are kept in the report:
+\begin{itemize}
+  \item raw-count scaling (E1);
+  \item dropout (E7);
+  \item weight decay (E8, no effect);
+  \item the reduce-on-plateau schedule (E10);
+  \item orthogonal initialization with forget-gate bias (E12);
+  \item larger embeddings (E13);
+  \item wider or deeper networks (E5--E6, no reliable gain);
+  \item the weekly-context LSTM on the test period (Section~\ref{sec:test});
+  \item MC dropout as an uncertainty method (Section~\ref{sec:ext});
+  \item conformal calibration under temporal shift (Section~\ref{sec:ext});
+  \item the attempt to read a simple meaning into the facility embedding (Section~\ref{sec:ablations}).
+\end{itemize}
+
+\paragraph{Future work.}
+\begin{enumerate}
+  \item \emph{Robust weekly context.} A two-weeks-earlier or recency-weighted fallback, and training with the weekly
+        channel randomly hidden, so that the network learns how much to trust it.
+  \item \emph{Rolling-origin evaluation} over several test windows, to separate model quality from the peculiarities of
+        one December fortnight.
+  \item \emph{Adaptive recalibration} of the intervals on recent data, for example adaptive conformal inference
+        \citep{gibbs2021}, to restore coverage under drift.
+  \item \emph{Mask-aware training by default}, combined with a longer window and with corruptions that mimic real
+        outages (bursts, facility-wide gaps).
+  \item \emph{Hybrid models.} Let the network learn the residual of lag-7 + level instead of the level itself, or
+        combine the two.
+  \item \emph{Cold start.} Estimate a new facility's embedding from its first days, or from metadata such as capacity
+        and location.
+  \item \emph{External covariates}: holidays, events, weather.
+\end{enumerate}

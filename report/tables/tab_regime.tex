@@ -1,0 +1,13 @@
+\begin{tabular}{lrrrrrrrr}
+\toprule
+method & MAE val & MAE test & ratio & width val & width test & ratio & cov val & cov test \\
+\midrule
+CQR & 0.0248 & 0.0310 & 1.248 & 0.0765 & 0.0839 & 1.097 & 0.803 & 0.758 \\
+Deep ensemble & 0.0245 & 0.0311 & 1.273 & 0.0847 & 0.0913 & 1.078 & 0.858 & 0.805 \\
+Gaussian LSTM & 0.0256 & 0.0324 & 1.264 & 0.0819 & 0.0878 & 1.072 & 0.818 & 0.763 \\
+MC dropout & 0.0258 & 0.0333 & 1.290 & 0.0552 & 0.0558 & 1.010 & 0.642 & 0.572 \\
+Quantile LSTM & 0.0248 & 0.0310 & 1.248 & 0.0787 & 0.0861 & 1.094 & 0.813 & 0.767 \\
+Quantile LSTM (mask-aware) & 0.0263 & 0.0346 & 1.316 & 0.0897 & 0.0992 & 1.107 & 0.831 & 0.773 \\
+Static residual intervals & 0.0250 & 0.0326 & 1.303 & 0.0752 & 0.0755 & 1.004 & 0.800 & 0.720 \\
+\bottomrule
+\end{tabular}

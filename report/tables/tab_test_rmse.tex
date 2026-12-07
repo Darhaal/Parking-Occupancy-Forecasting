@@ -1,0 +1,16 @@
+\begin{tabular}{lrrrr}
+\toprule
+model & 30 min & 1 h & 2 h & 3 h \\
+\midrule
+Persistence & 0.0541 & 0.1011 & 0.1737 & 0.2179 \\
+Seasonal naive (lag-7) & 0.0857 & 0.0894 & 0.0963 & 0.1000 \\
+Training profile & 0.1124 & 0.1180 & 0.1276 & 0.1316 \\
+Lag-7 + level & 0.0233 & 0.0367 & 0.0563 & 0.0670 \\
+Ridge (core inputs) & 0.0240 & 0.0454 & 0.0846 & 0.1080 \\
+Ridge (weekly inputs) & 0.0202 & 0.0345 & 0.0574 & 0.0701 \\
+MLP (core) & 0.0225 & 0.0359 & 0.0592 & 0.0755 \\
+LSTM (core) & 0.0228 & 0.0344 & 0.0568 & 0.0733 \\
+MLP (weekly) & 0.0263 & 0.0410 & 0.0638 & 0.0763 \\
+LSTM (weekly) & 0.0238 & 0.0381 & 0.0612 & 0.0739 \\
+\bottomrule
+\end{tabular}

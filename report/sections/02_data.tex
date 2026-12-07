@@ -1,0 +1,265 @@
+\section{Data}
+\label{sec:data}
+
+\subsection{Source and meaning}
+The \emph{Parking Birmingham} data set \citep{stolfi2019uci} was collected from the Birmingham City Council open-data
+feed and first analysed by \citet{stolfi2017}. Each row is one reading of one car park:
+
+\begin{center}
+\small
+\begin{tabular}{ll}
+\toprule
+column & meaning \\
+\midrule
+\code{SystemCodeNumber} & car-park identifier \\
+\code{Capacity} & number of spaces \\
+\code{Occupancy} & number of occupied spaces at the time of the reading \\
+\code{LastUpdated} & timestamp of the reading (local time) \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+The raw file has \textbf{35,717 rows} from \textbf{30 facilities}. Readings arrive roughly every 30 minutes between
+about 08:00 and 16:30, from 4 October to 19 December 2016. No field is missing, and capacity is constant within each
+facility. Table~\ref{tab:facilities} (Appendix~\ref{app:facilities}) summarizes every facility.
+
+\subsection{Data audit}
+\label{sec:audit}
+The audit is run on the whole file, because its purpose is to find data-quality problems: duplicates, impossible
+values, coverage gaps. Every cleaning rule derived from it is deterministic and is applied identically to all periods;
+none is fitted to data.
+
+\paragraph{Duplicates.}
+There are \textbf{216 exact duplicate rows}, and no conflicting ones: every repeated (facility, timestamp) pair has
+identical occupancy. They cluster on a handful of dates and hit almost every facility at once, which points to a
+feed-level glitch rather than sensor noise (Table~\ref{tab:duplicates}). The largest cluster is \textbf{Sunday
+30 October 2016}, the night British Summer Time ended. A repeated hour of timestamps is the classic symptom of a
+daylight-saving transition. Duplicates carry no information, so they are removed, keeping the first copy.
+
+\begin{table}[H]
+\centering\small
+\caption{Dates with the most exact duplicate rows.}
+\label{tab:duplicates}
+\tabin{tab_duplicates}
+\end{table}
+
+\paragraph{Impossible and suspicious values.}
+The \textbf{12 negative counts} ($-1$ to $-8$) all belong to \fac{NIA North}, the facility that is almost always
+empty; they are counter drift around zero. \textbf{373 readings (1.0\%) exceed capacity}, by at most 4.1\%. Two thirds
+come from \fac{BHMBCCTHL01}, which runs at or just above its listed capacity on busy days
+(Figure~\ref{fig:overcap}, Table~\ref{tab:overcap}). Cars on non-marked spaces or a slightly stale capacity figure are
+both plausible causes, and the data cannot tell them apart. Both problems are handled with one deterministic rule:
+\[
+  y=\operatorname{clip}\!\left(\frac{\text{Occupancy}}{\text{Capacity}},\,0,\,1\right).
+\]
+It changes about 1\% of readings by at most a few percentage points and needs no invented ``effective capacity''.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.85\textwidth]{fig_overcapacity}
+\caption{Readings above the listed capacity, by facility. All are within 4.1\% of capacity.}
+\label{fig:overcap}
+\end{figure}
+
+\begin{table}[H]
+\centering\small
+\caption{Over-capacity readings by facility (``median excess'' = median of rate $-$ 1 among those readings).}
+\label{tab:overcap}
+\tabin{tab_overcap}
+\end{table}
+
+\paragraph{Coverage and timestamps.}
+Four calendar days have no readings at all: 20--21 October and 3--4 December. After deduplication, most
+facility-days have 18 readings, a few have 14--17, and two facilities have very short histories
+(Figure~\ref{fig:coverage}). Timestamps arrive close to, but not exactly on, a 30-minute schedule. 97\% of readings
+fall within $\pm5$ minutes of a half-hour mark, and the largest offset is 15 minutes (Figure~\ref{fig:jitter}).
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\textwidth]{fig_coverage}
+\caption{Readings per facility-day over the whole calendar (white = no data). Note the two empty calendar gaps,
+the week missing at the start for several facilities, and the two facilities with very short histories at the
+bottom.}
+\label{fig:coverage}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.85\textwidth]{fig_jitter}
+\caption{Offset of each reading from the nearest half-hour mark.}
+\label{fig:jitter}
+\end{figure}
+
+\paragraph{Audit summary.}
+Table~\ref{tab:audit} lists the findings and the decision each one leads to.
+
+\begin{table}[H]
+\centering\small
+\caption{Audit findings and resulting decisions.}
+\label{tab:audit}
+\begin{tabular}{p{3.6cm}p{5.4cm}p{5.4cm}}
+\toprule
+finding & evidence & decision \\
+\midrule
+exact duplicate rows & 216 rows, no conflicts, clustered on 30 Oct (DST change) & drop duplicates \\
+negative counts & 12 rows, all \fac{NIA North} & clip to 0 \\
+readings above capacity & 373 rows (1.0\%), max 104.1\% & clip rate to 1 \\
+very short facility histories & \fac{NIA North} 9 days, \fac{BHMBRTARC01} 5 days & eligibility rule based on
+\emph{training} history only (Section~\ref{sec:eligibility}) \\
+irregular timestamps & 97\% within $\pm5$ min of a half-hour mark, rarely up to $\pm15$ min & snap to a 30-minute grid
+08:00--16:30 \\
+missing calendar days & 20--21 Oct and 3--4 Dec have no data at all & keep the calendar index; gaps stay missing \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Benchmark eligibility (training period only)}
+\label{sec:eligibility}
+A global model with facility embeddings and weekday $\times$ slot profiles needs every facility to appear in the
+training data often enough to estimate its parameters. The rule is fixed in advance and looks only at the training
+period (4 October -- 25 November). A facility enters the benchmark if it has readings on \textbf{at least 28 training
+days}, four weeks, so that each weekday is seen about four times. Facilities that fail the rule are excluded from all
+aggregate metrics. Whatever they record in the validation or test periods plays no part in the decision.
+
+\begin{table}[H]
+\centering\small
+\caption{The six facilities with the fewest training days.}
+\label{tab:eligibility}
+\tabin{tab_eligibility}
+\end{table}
+
+Every facility clears the threshold comfortably (39 or more training days) except two
+(Table~\ref{tab:eligibility}):
+\begin{itemize}
+  \item \fac{NIA North} has 8 training days; it is also the near-empty facility with the negative counts.
+  \item \fac{BHMBRTARC01} has no training days at all.
+\end{itemize}
+The benchmark therefore contains \textbf{28 facilities}. A facility with no training history is the natural
+\textbf{cold-start} case, so \fac{BHMBRTARC01} is studied separately in Appendix~\ref{app:cold}.
+
+\subsection{Cleaning and the 30-minute grid}
+\label{sec:grid}
+Each reading is assigned to the nearest half-hour slot. The 18 slots run from 08:00 to 16:30; the few readings before
+07:45 fold into the 08:00 slot. If two readings land in the same slot (54 cases), the one closer to the slot centre is
+kept. The result is a dense array $Y[\text{facility},\text{day},\text{slot}]$ of size $28\times77\times18$ over the full
+calendar, with NaN where nothing was observed. Keeping empty calendar days makes ``one week earlier'' a fixed offset of
+7 along the day axis. Table~\ref{tab:flow} traces the rows through the pipeline.
+
+\begin{table}[H]
+\centering\small
+\caption{Rows and facilities through the cleaning pipeline.}
+\label{tab:flow}
+\tabin{tab_flow}
+\end{table}
+
+Of the 1,974 facility-days with data, 1,727 are complete (18/18 slots). The remaining empty cells, 228 inside a day and
+104 at its start or end, are 0.93\% of the cells of observed days. \textbf{Targets are never imputed}: a forecast
+origin is used only if the value at the origin and all four target slots were actually observed. Gaps inside the
+\emph{input} history are filled by carrying the last observation forward and are flagged by an observation mask
+(Section~\ref{sec:setup}). The same mechanism is used later to simulate degraded inputs.
+
+\subsection{Chronological split}
+\label{sec:split}
+The split is by whole calendar days, in time order, so every validation and test forecast is a genuine forecast of the
+future:
+\begin{itemize}
+  \item \textbf{train}: 4 Oct -- 25 Nov (Friday);
+  \item \textbf{validation}: 26 Nov -- 8 Dec;
+  \item \textbf{test}: 9 Dec -- 19 Dec.
+\end{itemize}
+Each of the seven weekdays appears in both validation and test (Table~\ref{tab:split}). All fitted quantities are
+estimated from the training days only: the input scaler, the weekday/slot occupancy profile used by a baseline and as
+a fallback feature, and the network weights. To keep the test period genuinely unseen, its occupancy statistics are
+first reported in Section~\ref{sec:test}.
+
+\begin{table}[H]
+\centering\small
+\caption{Size of the three periods.}
+\label{tab:split}
+\tabin{tab_split}
+\end{table}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\textwidth]{fig_daily_mean}
+\caption{Daily mean occupancy across the 28 facilities in the training and validation periods. The test period is
+deliberately hidden. Vertical rules mark days without data.}
+\label{fig:daily}
+\end{figure}
+
+The weekly rhythm is visible at a glance in Figure~\ref{fig:daily}: weekdays and Saturdays peak, Sundays dip. On top
+of it, occupancy drifts \textbf{upward from late November}, the start of the pre-Christmas shopping season. The
+validation period is already busier than the training period: the mean rate is 0.538 against 0.481. This shift is a
+property of the data, not something constructed for the study, and it is the ``later temporal regime'' in the graduate
+research question.
+
+\subsection{Exploratory analysis of the training period}
+\label{sec:eda}
+The analyses in this subsection inform modelling decisions, so they use \textbf{training days only}.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.8\textwidth]{fig_profile_daytype}
+\caption{Average daily profile by day type, training period.}
+\label{fig:profile_daytype}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\textwidth]{fig_profiles_facility}
+\caption{Mean weekday and weekend profiles of every facility, training period, sorted by mean occupancy.}
+\label{fig:profiles}
+\end{figure}
+
+Two observations shape the model design (Figures~\ref{fig:profile_daytype}--\ref{fig:profiles}):
+\begin{itemize}
+  \item \textbf{Facilities differ in level and shape.} Some fill by mid-morning and stay near 90--100\% on weekdays;
+        others never pass 30--50\% (for example the NIA car parks). Most peak on weekdays, but several
+        (\fac{BHMBRCBRG01}, \fac{BHMBRCBRG02}, \fac{Bull Ring}, \fac{BHMBCCPST01}) are busier at weekends. A single global model
+        therefore needs to know \emph{which} facility it is forecasting. This motivates the facility embedding.
+  \item \textbf{The profile is a smooth rise and fall.} At a 30-minute horizon the current level dominates, but the
+        longer horizons must know where in the daily cycle the origin lies. This motivates the time-of-day and
+        day-of-week inputs.
+\end{itemize}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.85\textwidth]{fig_weekly_lag}
+\caption{Mean absolute difference between a facility's day and the same facility $k$ days earlier (training
+period). Occupancy repeats with a weekly period.}
+\label{fig:weekly_lag}
+\end{figure}
+
+Figure~\ref{fig:weekly_lag} asks how similar a facility's day is to the same facility $k$ days earlier, and it holds
+\textbf{the most important finding of the audit}. A facility's day closely resembles the same weekday one week
+earlier: the mean absolute difference is 0.060 at a lag of 7 days against 0.099 at a lag of 1 day, so a day is 1.7
+times closer to last week than to yesterday. The proposal's core model sees only \emph{same-day} history plus
+calendar features. It can learn an average weekly profile, but it cannot see what happened last Tuesday. This
+motivates two additions, both reported as changes guided by the data audit (Table~\ref{tab:changes}):
+\begin{enumerate}
+  \item \textbf{seasonal baselines} (Section~\ref{sec:baselines}), which a neural model must beat to be useful;
+  \item a controlled \textbf{weekly-context experiment} (Section~\ref{sec:weekly}), which gives the network last
+        week's occupancy.
+\end{enumerate}
+
+\begin{table}[H]
+\centering\small
+\caption{Changes guided by the data audit, relative to the proposal.}
+\label{tab:changes}
+\begin{tabular}{p{4cm}p{5.4cm}p{5.6cm}}
+\toprule
+proposal & this report & reason \\
+\midrule
+35,717 observations & 35,717 raw rows $\rightarrow$ \textbf{35,501 after exact deduplication} & 216 duplicates (DST night
+and feed glitches) \\
+30 facilities & \textbf{28 facilities} in the benchmark & train-only eligibility rule ($\geq 28$ training days):
+\fac{NIA North} has 8, \fac{BHMBRTARC01} none (cold-start appendix) \\
+persistence + MLP baselines & + seasonal-naive, training-profile and lag-7 + level baselines, + ridge regression &
+weekly periodicity (Figure~\ref{fig:weekly_lag}) \\
+LSTM on same-day history & core LSTM exactly as proposed \textbf{plus} a controlled weekly-context variant & weekly
+periodicity \\
+quantile LSTM vs MC dropout & + heteroscedastic Gaussian LSTM, deep ensemble, conformalized quantile regression,
+mask-aware training & stronger baselines for the uncertainty question \\
+\bottomrule
+\end{tabular}
+\end{table}

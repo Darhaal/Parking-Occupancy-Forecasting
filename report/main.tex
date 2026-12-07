@@ -1,0 +1,131 @@
+% =====================================================================================
+%  MTH 5320 - Project 1 report
+%  Uncertainty-Aware Multi-Horizon Parking Occupancy Forecasting
+%  Compile with pdfLaTeX (Overleaf default). Figures: figures/*.pdf, tables: tables/*.tex
+% =====================================================================================
+\pdfsuppressptexinfo=-1   % keep local file paths out of the PDF
+\documentclass[11pt]{article}
+
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage[letterpaper, margin=1in]{geometry}
+\usepackage{amsmath, amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{float}
+\usepackage{caption}
+\usepackage{adjustbox}
+\usepackage{enumitem}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage[round]{natbib}
+\usepackage{newunicodechar}
+\usepackage[colorlinks=true, linkcolor=blue!50!black, citecolor=blue!50!black, urlcolor=blue!50!black]{hyperref}
+\hypersetup{pdftitle={Uncertainty-Aware Multi-Horizon Parking Occupancy Forecasting}, pdfauthor={Artem Okhten}}
+
+\captionsetup{font=small, labelfont=bf, skip=4pt}
+\setlist{itemsep=2pt, topsep=4pt}
+\setlength{\parskip}{4pt}
+\setlength{\parindent}{0pt}
+\graphicspath{{figures/}}
+
+% safety net for Unicode characters that may appear in generated tables
+\newunicodechar{−}{\ensuremath{-}}
+\newunicodechar{×}{\ensuremath{\times}}
+\newunicodechar{≥}{\ensuremath{\geq}}
+\newunicodechar{≤}{\ensuremath{\leq}}
+\newunicodechar{±}{\ensuremath{\pm}}
+\newunicodechar{δ}{\ensuremath{\delta}}
+\newunicodechar{σ}{\ensuremath{\sigma}}
+\newunicodechar{ρ}{\ensuremath{\rho}}
+\newunicodechar{Δ}{\ensuremath{\Delta}}
+\newunicodechar{τ}{\ensuremath{\tau}}
+\newunicodechar{✓}{\checkmark}
+\newunicodechar{→}{\ensuremath{\rightarrow}}
+
+% helpers
+\newcommand{\code}[1]{\texttt{#1}}
+\newcommand{\fac}[1]{\texttt{#1}}
+\newcommand{\tabin}[1]{\begin{adjustbox}{max width=\textwidth}\input{tables/#1}\end{adjustbox}}
+
+% the full notebook code is appended as Appendix D; set to \includecodefalse to omit it
+\newif\ifincludecode
+\includecodetrue
+
+\lstset{
+  language=Python, basicstyle=\ttfamily\scriptsize, breaklines=true, breakatwhitespace=false,
+  columns=fullflexible, keepspaces=true, showstringspaces=false, frame=single, framerule=0.3pt,
+  rulecolor=\color{black!25}, backgroundcolor=\color{black!3}, keywordstyle=\color{blue!60!black}\bfseries,
+  commentstyle=\color{green!40!black}\itshape, stringstyle=\color{red!50!black}, upquote=true,
+  aboveskip=4pt, belowskip=6pt, xleftmargin=2pt, xrightmargin=2pt
+}
+\input{code/literate.tex}
+
+\title{\textbf{Uncertainty-Aware Multi-Horizon Parking Occupancy Forecasting}}
+\author{Artem Okhten\\[2pt] \small MTH 5320 --- Project 1 \quad $\cdot$ \quad Fall 2026}
+\date{}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+\noindent
+This project forecasts the occupancy rate of 28 Birmingham car parks 30 minutes to 3 hours ahead, using the UCI
+\emph{Parking Birmingham} data (35,717 raw readings, October--December 2016) and a chronological
+train/validation/test split.
+\begin{itemize}
+  \item \textbf{Core model.} A global LSTM with a facility embedding was tuned through 13 controlled one-factor series
+        (32 configurations $\times$ 3 seeds). Tuning lowered the validation MAE by 11\%.
+  \item \textbf{Weekly context.} A variant that also sees last week's occupancy, motivated by the data audit, lowered
+        it by a further 10\% and beat every baseline on validation.
+  \item \textbf{Test period.} On the held-out December test period, the simple rule ``last week's curve shifted to
+        today's level'' (MAE 0.030 of capacity) and a ridge regression matched or beat all networks (best LSTM 0.032;
+        persistence 0.095). The main cause is that two test days lacked week-earlier data, a failure mode that was only weakly represented in validation.
+\end{itemize}
+The graduate extension compares a quantile LSTM trained with a custom pinball loss against MC dropout, a Gaussian LSTM,
+a deep ensemble and conformalized quantile regression. It finds three things:
+\begin{itemize}
+  \item Learned predictive distributions widen in proportion to the error as the horizon grows; MC dropout does not.
+  \item Uncertainty responds to missing inputs only when the model is trained on degraded inputs. With half of the
+        readings removed, a mask-aware quantile LSTM keeps 77\% coverage for its 80\% intervals; the same model trained
+        conventionally keeps 44\%.
+  \item Every method loses 4--8 points of coverage under the natural December shift.
+\end{itemize}
+\end{abstract}
+
+\tableofcontents
+\clearpage
+
+\input{sections/01_introduction}
+\input{sections/02_data}
+\input{sections/03_setup}
+\input{sections/04_baselines}
+\input{sections/05_models}
+\input{sections/06_tuning}
+\input{sections/07_weekly}
+\input{sections/08_ablations}
+\input{sections/09_test}
+\input{sections/10_extension}
+\input{sections/11_limitations}
+\input{sections/12_conclusion}
+\input{sections/ai_statement}
+
+\clearpage
+\input{sections/references}
+
+\clearpage
+\appendix
+\input{sections/appendix}
+
+\ifincludecode
+\clearpage
+\section{Notebook source code}
+\label{app:code}
+The complete code of the accompanying notebook \code{MTH5320\_Project1.ipynb}, cell by cell, grouped by notebook
+section. Running the notebook top to bottom reproduces every number, table and figure in this report.
+\input{code/notebook_code}
+\fi
+
+\end{document}

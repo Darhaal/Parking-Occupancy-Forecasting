@@ -1,0 +1,58 @@
+\section{Deterministic and linear baselines}
+\label{sec:baselines}
+
+A neural network is only worth its complexity if it beats simple rules. Four rules, the standard naive and seasonal
+benchmarks of forecasting practice \citep{hyndman2021}, need no training beyond a training-period average:
+
+\begin{center}
+\small
+\begin{tabular}{ll}
+\toprule
+baseline & forecast of $y_{t+h}$ \\
+\midrule
+Persistence & $y_t$, the value at the origin \\
+Seasonal naive (lag-7) & $y_{t+h}$ one week earlier (training profile if missing) \\
+Training profile & training-period mean for this facility, weekday and slot \\
+Lag-7 + level & $y^{(-7)}_{t+h} + \big(y_t - y^{(-7)}_t\big)$: last week's curve shifted to today's level \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+Two linear models complete the classical reference set. \textbf{Ridge regression} is fit on the same inputs as the
+core network and, separately, on the weekly-context inputs; its penalty $\alpha$ is chosen on validation from
+$\{10^{-3},\dots,10\}$. All scores in this section are on the \textbf{validation} period and are in occupancy-rate
+units (0.01 = one percentage point of capacity).
+
+\begin{table}[H]
+\centering\small
+\caption{Validation MAE (left) and RMSE (right) of the deterministic baselines by horizon.}
+\label{tab:baselines}
+\tabin{tab_baselines}
+\end{table}
+
+\begin{table}[H]
+\centering\small
+\caption{Validation MAE of the deterministic baselines and the two ridge models.}
+\label{tab:baselines_ridge}
+\tabin{tab_baselines_ridge}
+\end{table}
+
+\paragraph{What the baselines show (Tables~\ref{tab:baselines}--\ref{tab:baselines_ridge}).}
+\begin{itemize}
+  \item \textbf{Persistence} is strong at 30 minutes (MAE 0.037), but its error quadruples by 3 hours (0.154),
+        because occupancy moves steadily along the daily cycle.
+  \item \textbf{Seasonal naive} is almost flat across horizons (0.050 $\rightarrow$ 0.054). It ignores today's level,
+        so it loses to persistence at 30 minutes and beats it threefold at 3 hours.
+  \item \textbf{The training profile} (0.076) is clearly worse than last week's curve (0.052). The most recent week is
+        more informative than a seven-week average, partly because occupancy drifts upward through November and the
+        profile goes stale.
+  \item \textbf{Lag-7 + level} combines the two and dominates both: 0.015 at 30 minutes and 0.040 at 3 hours. It is
+        the strongest rule, and the bar a neural network has to clear.
+  \item \textbf{Ridge regression on the core inputs} is competitive at 30 minutes (0.015) but poor at 3 hours (0.069).
+        The daily curve depends on facility $\times$ time-of-day interactions that a linear model on one-hot and
+        sine/cosine features cannot represent. With weekly inputs, ridge matches lag-7 + level (0.0274 vs 0.0275):
+        it learns essentially the same level-shift rule.
+\end{itemize}
+The core network sees exactly the ridge's core inputs. It must therefore learn each facility's daily shape from
+calendar features alone. Its gap to lag-7 + level (mean validation MAE 0.0275) will show how much week-specific
+information it is missing.

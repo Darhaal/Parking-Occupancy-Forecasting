@@ -1,0 +1,91 @@
+\section{Ablations}
+\label{sec:ablations}
+
+The final model combines several inputs and design choices. Each ablation removes or replaces \textbf{one} component of
+the final configuration and retrains it with the three seeds. The difference in validation MAE, paired by seed,
+measures that component's contribution (Figure~\ref{fig:ablations}, Table~\ref{tab:ablations}).
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.9\textwidth]{fig_ablations}
+\caption{Change in validation MAE when one component of the final model is removed (mean $\pm$ s.d.\ of
+seed-paired differences; positive = worse).}
+\label{fig:ablations}
+\end{figure}
+
+\begin{table}[H]
+\centering\small
+\caption{Ablations of the final model (validation MAE).}
+\label{tab:ablations}
+\tabin{tab_ablations}
+\end{table}
+
+Ranked by their contribution to the final model:
+\begin{enumerate}
+  \item \textbf{Weekly context}: $+0.0046$ when removed entirely. Most of it comes from last week's values at the
+        \emph{target} slots ($+0.0035$). The week-earlier history channel adds a further $+0.0008$: the network compares
+        today with last week at the same times, much like the lag-7 + level rule.
+  \item \textbf{Time-of-day features}: $+0.0008$, mostly at 3 hours (0.0382 vs 0.0356).
+  \item \textbf{Facility representation.} A one-hot code is worse than the 4-dimensional embedding ($+0.0007$).
+        Removing facility identity altogether costs only $+0.0002$, within noise: once the network sees last week's
+        curve, it already knows the facility's level and shape.
+  \item \textbf{Observation mask}: $+0.0002$, noise. With clean inputs fewer than 1\% of readings are missing, so the
+        mask is almost always 1. Its value shows only when inputs degrade (Section~\ref{sec:robust}).
+  \item \textbf{Weekday one-hot}: $-0.0003 \pm 0.0004$. Removing it does not hurt, because the week-earlier values
+        already encode the weekday pattern.
+\end{enumerate}
+The ablations are diagnostic, not a further selection step. The final configuration is kept as selected, and
+components 3--5 move the error by no more than the seed noise.
+
+\subsection{The facility embedding in the core model}
+With weekly context the embedding is almost redundant, because last week's values already reveal the facility's level
+and shape. In the core model, by contrast, the embedding is the only facility-specific input. To measure how much it
+matters there, the core model was retrained without any facility input, again with three seeds
+(Table~\ref{tab:fac_effect}).
+
+\begin{table}[H]
+\centering\small
+\caption{Core LSTM with and without facility identity (validation MAE).}
+\label{tab:fac_effect}
+\tabin{tab_fac_effect}
+\end{table}
+
+\paragraph{Facility identity matters to the core model.}
+Without it, the validation MAE rises from 0.0284 to 0.0343 (21\% higher). Almost all of the loss is at 1--3 hours (3 h:
+0.0434 $\rightarrow$ 0.0549); at 30 minutes the current reading is enough.
+
+\paragraph{What the embedding encodes is not obvious.}
+The learned 4-dimensional embedding does not reduce to any single interpretable property (Figure~\ref{fig:embedding},
+Table~\ref{tab:emb_corr}). Its first two principal components hold 67\% of the variance, but they correlate only
+weakly ($|\rho|\le0.33$) with mean occupancy, the weekend/weekday ratio, the daily amplitude or capacity. The network
+uses the embedding jointly with the time-of-day and weekday inputs, so a facility's position encodes a whole daily
+curve, not one number. With only 28 points, a linear 2-D projection is a crude lens. This interpretability attempt is
+reported as inconclusive.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\textwidth]{fig_embedding}
+\caption{2-D PCA projection of the core model's facility embedding (seed 17), coloured by mean training occupancy
+(left) and by the weekend/weekday occupancy ratio (right).}
+\label{fig:embedding}
+\end{figure}
+
+\begin{table}[H]
+\centering\small
+\caption{Spearman correlation of the first two embedding principal components with facility statistics.}
+\label{tab:emb_corr}
+\tabin{tab_emb_corr}
+\end{table}
+
+\subsection{Freezing every model before the test period}
+\label{sec:freeze}
+Up to this point the test period has not been used. Before it is opened, every network that any later section
+evaluates is trained, using only the training split and the validation period for early stopping:
+\begin{itemize}
+  \item the point models already selected;
+  \item the probabilistic models of the graduate extension: the quantile LSTM, the mask-aware quantile LSTM, the
+        MC-dropout network, and five Gaussian LSTMs for the single-model and deep-ensemble results.
+\end{itemize}
+Their designs were fixed in the proposal, before any test outcome was seen. The input-corruption functions are defined
+at this point too, because the mask-aware model uses them as training-time augmentation. No model is trained or
+modified after this step. Table~\ref{tab:prob_log} in Appendix~\ref{app:extra} lists the frozen probabilistic models.

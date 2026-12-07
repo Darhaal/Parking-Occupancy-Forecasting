@@ -1,0 +1,16 @@
+\begin{tabular}{lrrr}
+\toprule
+model & val MAE & test MAE & test / val \\
+\midrule
+Persistence & 0.0943 & 0.0950 & 1.007 \\
+Seasonal naive (lag-7) & 0.0520 & 0.0624 & 1.200 \\
+Training profile & 0.0759 & 0.0917 & 1.208 \\
+Lag-7 + level & 0.0275 & 0.0303 & 1.101 \\
+Ridge (core inputs) & 0.0403 & 0.0438 & 1.086 \\
+Ridge (weekly inputs) & 0.0274 & 0.0302 & 1.102 \\
+MLP (core) & 0.0285 & 0.0334 & 1.174 \\
+LSTM (core) & 0.0284 & 0.0322 & 1.133 \\
+MLP (weekly) & 0.0263 & 0.0346 & 1.316 \\
+LSTM (weekly) & 0.0255 & 0.0330 & 1.294 \\
+\bottomrule
+\end{tabular}

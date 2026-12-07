@@ -1,0 +1,27 @@
+\begin{tabular}{lrrrrr}
+\toprule
+corruption / method & MAE growth & width growth & cov80 clean & cov80 corrupted & IS80 growth \\
+\midrule
+drop recent: all same-day readings / Quantile LSTM & 15.233 & 1.415 & 0.767 & 0.010 & 26.716 \\
+drop recent: all same-day readings / Quantile LSTM (mask-aware) & 2.015 & 1.983 & 0.773 & 0.769 & 2.022 \\
+drop recent: all same-day readings / MC dropout & 14.365 & 1.446 & 0.572 & 0.006 & 21.150 \\
+drop recent: all same-day readings / Deep ensemble & 15.438 & 1.818 & 0.805 & 0.016 & 25.990 \\
+drop recent: all same-day readings / CQR & 15.233 & 1.428 & 0.758 & 0.010 & 26.725 \\
+drop recent: all same-day readings / Static residual intervals & 14.231 & 1.017 & 0.720 & 0.020 & 24.346 \\
+drop recent: all same-day readings / Gaussian LSTM & 14.862 & 1.556 & 0.763 & 0.013 & 25.854 \\
+drop random p = 0.5 / Quantile LSTM & 5.099 & 1.192 & 0.767 & 0.444 & 8.118 \\
+drop random p = 0.5 / Quantile LSTM (mask-aware) & 1.356 & 1.356 & 0.773 & 0.769 & 1.331 \\
+drop random p = 0.5 / MC dropout & 4.715 & 1.202 & 0.573 & 0.356 & 6.479 \\
+drop random p = 0.5 / Deep ensemble & 5.164 & 1.588 & 0.805 & 0.558 & 7.767 \\
+drop random p = 0.5 / CQR & 5.099 & 1.198 & 0.758 & 0.436 & 8.128 \\
+drop random p = 0.5 / Static residual intervals & 4.757 & 1.002 & 0.720 & 0.412 & 7.505 \\
+drop random p = 0.5 / Gaussian LSTM & 5.002 & 1.490 & 0.763 & 0.517 & 7.756 \\
+noise $\sigma$ = 0.1 / Quantile LSTM & 3.445 & 1.025 & 0.767 & 0.268 & 4.969 \\
+noise $\sigma$ = 0.1 / Quantile LSTM (mask-aware) & 1.873 & 1.048 & 0.773 & 0.474 & 2.035 \\
+noise $\sigma$ = 0.1 / MC dropout & 3.124 & 1.104 & 0.573 & 0.173 & 3.904 \\
+noise $\sigma$ = 0.1 / Deep ensemble & 3.393 & 1.115 & 0.805 & 0.293 & 4.653 \\
+noise $\sigma$ = 0.1 / CQR & 3.445 & 1.026 & 0.758 & 0.262 & 4.996 \\
+noise $\sigma$ = 0.1 / Static residual intervals & 3.153 & 0.996 & 0.720 & 0.258 & 4.379 \\
+noise $\sigma$ = 0.1 / Gaussian LSTM & 3.300 & 1.066 & 0.763 & 0.278 & 4.719 \\
+\bottomrule
+\end{tabular}

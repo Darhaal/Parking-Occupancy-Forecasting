@@ -1,0 +1,395 @@
+\section{Graduate extension: uncertainty under horizon growth, degraded inputs, and temporal shift}
+\label{sec:ext}
+
+\subsection{Research question and design}
+
+\begin{quote}
+\textbf{Do neural-network uncertainty estimates become less confident when the forecast horizon increases, the input
+quality decreases, or the model encounters a later temporal regime?}
+\end{quote}
+
+``Less confident'' is measured by the \textbf{width of central prediction intervals}. Wider is not automatically
+better: an uncertainty estimate is \emph{useful} when its width grows in step with the actual error, so that the
+\textbf{empirical coverage} stays close to the nominal level. Each of the three conditions is therefore examined through
+two lenses: does the width grow, and does coverage hold?
+
+\begin{table}[H]
+\centering\small
+\caption{The three conditions of the research question.}
+\label{tab:conditions}
+\begin{tabular}{p{2.8cm}p{9.2cm}p{2.6cm}}
+\toprule
+condition & how it is created & data \\
+\midrule
+(a) horizon & 30 min $\rightarrow$ 3 h, built into every forecast & validation and test \\
+(b) degraded inputs & corrupt the same-day history of \textbf{test} inputs only: remove the $k$ most recent readings;
+remove readings at random with probability $p$; add Gaussian measurement noise with s.d.\ $\sigma$ & test \\
+(c) later regime & the natural shift from validation (late Nov -- early Dec) to test (pre-Christmas) & validation vs
+test \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Methods.}
+All methods use the final weekly-context architecture and hyperparameters (Section~\ref{sec:weekly}); only the output
+layer, the loss or the inference procedure changes (Table~\ref{tab:uq_methods}).
+
+\begin{table}[H]
+\centering\footnotesize
+\caption{Uncertainty methods compared.}
+\label{tab:uq_methods}
+\begin{tabular}{p{3.2cm}p{3.6cm}p{4.6cm}p{3.4cm}}
+\toprule
+method & output & training & uncertainty from \\
+\midrule
+\textbf{Quantile LSTM} (main) & 19 quantiles $\tau=0.05,\dots,0.95$ per horizon & custom pinball loss & the conditional
+quantiles \\
+\textbf{Quantile LSTM, mask-aware} & same & pinball loss; half of the training examples get one random degradation of
+the same-day history (drop the 1--3 most recent readings; drop readings with $p\sim U(0.1,0.5)$; or add noise with
+$\sigma\sim U(0.01,0.1)$) & same \\
+\textbf{MC dropout} \citep{gal2016} & point forecast; network retrained with dropout $p=0.2$ & Huber loss, as tuned &
+spread of 400 stochastic forward passes \\
+\textbf{Gaussian LSTM} \citep{nix1994,kendall2017} & mean $\mu(x)$ and scale $\sigma(x)$ & Gaussian negative
+log-likelihood & $\mu+\sigma\,\Phi^{-1}(\tau)$ \\
+\textbf{Deep ensemble} \citep{lakshminarayanan2017} & 5 Gaussian LSTMs, seeds $\{17,42,123,7,2016\}$ & as above &
+moment-matched mixture \\
+\textbf{CQR} \citep{romano2019} & quantile LSTM + conformal correction & correction from validation residuals &
+quantiles widened by a calibrated margin \\
+\emph{Static residual intervals} (baseline) & final point LSTM + fixed residual quantiles & residual quantiles
+estimated on validation & horizon-specific, input-independent margin \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The point LSTM is the accuracy baseline. The \textbf{static-residual baseline} is the meaningful reference for the
+research question: its intervals may differ by horizon but \emph{cannot} react to the input or to the regime. A learned
+method is only interesting if it beats this baseline where reacting matters.
+
+\paragraph{A caveat on CQR.}
+The split-conformal finite-sample coverage guarantee requires two things:
+\begin{itemize}
+  \item a calibration sample that was not used to fit or select the underlying model;
+  \item exchangeability between the calibration data and the test data.
+\end{itemize}
+Here the validation period was already used for early stopping and model selection, so CQR is applied as
+\textbf{post-hoc conformal calibration}, not as a finite-sample coverage guarantee. Holding out a separate calibration
+period would have shortened either training or validation in a data set that is already short. The same caveat applies
+to the static residual intervals.
+
+\paragraph{Pinball loss.}
+For a quantile level $\tau$, forecast $q$ and outcome $y$ \citep{koenker1978},
+\[
+  \rho_\tau(y,q)=\max\{\tau\,(y-q),\;(\tau-1)\,(y-q)\},
+\]
+averaged over the 19 levels and 4 horizons. It is minimized in expectation by the true conditional $\tau$-quantile,
+and its average over levels approximates the continuous ranked probability score. The loss is implemented directly as a
+custom PyTorch function, and the network emits all $4\times19$ quantiles in one pass, in the spirit of multi-horizon
+quantile recurrent forecasters \citep{wen2017}.
+
+\paragraph{Metrics.}
+For the central interval $[l,u]$ at nominal level $1-\alpha$ (quantiles $\alpha/2$ and $1-\alpha/2$):
+\begin{itemize}
+  \item empirical coverage $\Pr(l\le y\le u)$;
+  \item mean width $u-l$;
+  \item the interval score \citep{gneiting2007}
+        $\;(u-l)+\tfrac{2}{\alpha}(l-y)\,\mathbf{1}\{y<l\}+\tfrac{2}{\alpha}(y-u)\,\mathbf{1}\{y>u\}$,
+        which rewards narrow intervals and penalizes misses;
+  \item calibration curves over the nominal levels 10\%, 20\%, \dots, 90\%;
+  \item the quantile-crossing rate of the raw quantile outputs.
+\end{itemize}
+Quantiles are sorted before scoring (monotone rearrangement; \citealp{chernozhukov2010}) and clipped to $[0,1]$.
+All probabilistic models were trained and frozen before the test period was opened (Section~\ref{sec:freeze}).
+
+\subsection{Results with clean inputs}
+
+\begin{table}[H]
+\centering\small
+\caption{Probabilistic forecasts on the \textbf{validation} period (mean over horizons and seeds).}
+\label{tab:uq_val}
+\tabin{tab_uq_validation}
+\end{table}
+
+\begin{table}[H]
+\centering\small
+\caption{Probabilistic forecasts on the \textbf{test} period (mean over horizons and seeds). Point LSTM of the same
+architecture: test MAE 0.0330.}
+\label{tab:uq_test}
+\tabin{tab_uq_test}
+\end{table}
+
+\begin{table}[H]
+\centering\small
+\caption{Quantile crossing in the raw quantile-LSTM outputs.}
+\label{tab:crossing}
+\tabin{tab_crossing}
+\end{table}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\textwidth]{fig_calibration}
+\caption{Calibration curves: empirical vs nominal coverage of central intervals. Points above the diagonal are
+intervals that are too wide; points below are too narrow.}
+\label{fig:calibration}
+\end{figure}
+
+The CQR correction and the static residual quantiles are \emph{estimated} on the validation period. Their validation
+coverage is therefore close to nominal by construction, and only their test rows are an honest assessment.
+\begin{itemize}
+  \item \textbf{Validation.} Every learned method except MC dropout is close to nominal: 80\% coverage 0.80--0.86,
+        90\% coverage 0.90--0.93. The deep ensemble has the best pinball loss (0.0092) and interval score, at the price
+        of slight over-coverage. CQR's correction is tiny and negative ($-0.002$ to $-0.004$): the quantile LSTM was
+        already slightly too wide on validation, so CQR narrowed it.
+  \item \textbf{MC dropout is badly over-confident.} Its 80\% intervals cover 64\% of outcomes on validation and 57\%
+        on test, because dropout variability reflects only the model's parameter uncertainty.
+  \item \textbf{Test.} Every method loses coverage (80\% intervals: 0.72--0.81; MC dropout 0.57). This is question (c)
+        below. The quantile LSTM, CQR and the ensemble share the best test pinball loss (0.0120).
+  \item \textbf{Quantile crossing is pervasive but tiny.} 85\% of the raw quantile-LSTM forecasts contain at least one
+        crossed pair of adjacent quantiles, and 15\% of all adjacent pairs cross. The average crossing, however, is
+        only 0.003 of capacity: adjacent quantiles are only about 0.005 apart. Sorting removes every crossing and can
+        only lower the pinball loss \citep{chernozhukov2010}, so all reported metrics use sorted quantiles.
+  \item \textbf{The mask-aware model} is wider and slightly less accurate on clean inputs (median MAE 0.0346 vs
+        0.0310). This is the price of the robustness examined in (b).
+\end{itemize}
+
+\subsection{(a) Does uncertainty grow with the forecast horizon?}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\textwidth]{fig_uq_horizon}
+\caption{Test period: error of the median, width of the 80\% interval, and its coverage, by horizon.}
+\label{fig:uq_horizon}
+\end{figure}
+
+\begin{table}[H]
+\centering\small
+\caption{Growth from 30 minutes to 3 hours (test period).}
+\label{tab:uq_horizon}
+\tabin{tab_uq_horizon}
+\end{table}
+
+\paragraph{Answer to (a): yes, for every method that models the spread of the outcome, but not for MC dropout.}
+\begin{itemize}
+  \item \textbf{Methods that model the outcome's spread.} From 30 minutes to 3 hours the error of the median grows
+        about threefold (quantile LSTM: $\times3.1$). The intervals of the quantile LSTM, the Gaussian LSTM, the
+        ensemble and CQR widen by $\times2.7$--$2.8$, almost in proportion, so their 80\% coverage barely moves
+        (quantile LSTM 0.77 $\rightarrow$ 0.76). These methods learn the conditional spread of the outcome (aleatoric
+        uncertainty), and that spread genuinely grows with lead time.
+  \item \textbf{Static residual intervals} widen by $\times2.25$, because their margin is fitted separately for each
+        horizon. They are still too narrow at long horizons (coverage 0.75 $\rightarrow$ 0.69).
+  \item \textbf{MC dropout} widens by only $\times1.1$: its 80\% interval is about 0.055 wide at every horizon, while
+        its error grows 2.8-fold. Its coverage collapses from 0.76 at 30 minutes to \textbf{0.45 at 3 hours}. MC
+        dropout measures the model's uncertainty about its own parameters (epistemic uncertainty). That uncertainty is
+        nearly the same for every horizon, and it ignores the irreducible variability of the outcome, which dominates
+        here.
+\end{itemize}
+
+\subsection{(b) Does uncertainty grow when the input degrades?}
+\label{sec:robust}
+
+Each corruption is applied to the \textbf{same-day history of the test inputs only}. Training data, validation data,
+the week-earlier channel and the targets are untouched. Random corruptions are averaged over three draws, and every
+method sees exactly the same corrupted inputs. For reference, persistence (the last reading that survives the
+corruption, or the week-earlier value if none survives) and the point LSTM are scored on the same inputs.
+
+\begin{center}
+\small
+\begin{tabular}{ll}
+\toprule
+corruption & severities \\
+\midrule
+drop the $k$ most recent readings (the origin included) & $k = 0, 1, 2$ \\
+drop readings at random & $p = 0, 0.1, 0.2, 0.3, 0.5$ \\
+additive Gaussian noise on observed readings & $\sigma = 0, 0.02, 0.05, 0.10$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+The final architecture uses a one-hour window ($L=2$, adopted in series W1). Its input therefore holds at most two
+same-day readings. $k=1$ removes the reading at the origin, and $k=2$ is the extreme state, \textbf{all same-day inputs
+missing}: only the week-earlier channel and the calendar features remain. Full numbers for every severity are in
+Appendix~\ref{app:extra} (Tables~\ref{tab:robust_mae}--\ref{tab:robust_cov}).
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\textwidth]{fig_robustness}
+\caption{Degraded test inputs: error of the median or point forecast (top), width of the 80\% interval (middle) and
+its coverage (bottom), for each corruption type and severity.}
+\label{fig:robustness}
+\end{figure}
+
+\begin{table}[H]
+\centering\small
+\caption{At the most severe level of each corruption: growth of error and of interval width relative to clean inputs,
+and 80\% coverage before and after.}
+\label{tab:robust_summary}
+\tabin{tab_robust_summary}
+\end{table}
+
+\paragraph{Answer to (b): not by itself.}
+Uncertainty tracks degraded inputs only when the model was \emph{trained} to recognize the degradation and the
+degradation is \emph{observable}.
+
+\paragraph{Standard models are confident and wrong.}
+For every conventionally trained method the error explodes while the intervals hardly move:
+\begin{itemize}
+  \item \emph{Dropping recent readings.}
+  \begin{itemize}
+    \item $k=1$ (only the origin reading missing): the quantile LSTM's error more than doubles (0.031 $\rightarrow$
+          0.075) and its coverage halves (0.77 $\rightarrow$ 0.39).
+    \item $k=2$ (all same-day readings missing): the standard networks forecast almost-empty car parks, with
+          MAE $\approx 0.47$. That is far worse than simply repeating last week's value (persistence fallback: 0.125).
+          Their intervals widen by only $\times1.4$ (quantile LSTM) to $\times1.8$ (ensemble), the static intervals do
+          not widen at all, and coverage falls to 1--2\%.
+  \end{itemize}
+  \item \emph{Random removal, $p=0.5$.} MAE $\times5$ (0.031 $\rightarrow$ 0.158, again worse than persistence). Width
+        grows $\times1.2$ (quantile LSTM) to $\times1.6$ (ensemble), and coverage falls to 0.44--0.56.
+  \item \emph{Noise, $\sigma=0.1$.} MAE $\times3.4$, width $\times1.03$--$1.12$, coverage 0.26--0.29.
+\end{itemize}
+
+\paragraph{Why.}
+In training the observation mask was almost always 1: fewer than 1\% of readings are missing, and a one-hour window is
+never padded. The networks never learned what a 0 in the mask means. They treat the filled-in value, or 0, as a real
+reading, and their uncertainty heads have no way to widen for an input pattern they never saw. Of the standard methods,
+the deep ensemble reacts most, because its members disagree more on unfamiliar inputs. That epistemic signal is still
+far too weak.
+
+\paragraph{Mask-aware training changes the picture for missing data.}
+The same quantile network, trained with randomly degraded histories, behaves very differently:
+
+\begin{center}
+\small
+\begin{tabular}{llll}
+\toprule
+corruption & median MAE & 80\% width & 80\% coverage \\
+\midrule
+all same-day readings missing ($k=2$) & 0.035 $\rightarrow$ 0.070 ($\times2.0$) & 0.099 $\rightarrow$ 0.197
+($\times2.0$) & 0.773 $\rightarrow$ 0.769 \\
+drop random $p=0.5$ & $\times1.36$ & $\times1.36$ & 0.773 $\rightarrow$ 0.769 \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+Its width grows almost one-for-one with its error, so coverage holds at nominal. The mask tells the network
+\emph{when} information is missing, and the augmented training taught it \emph{what that costs}.
+
+\paragraph{Noise is the exception.}
+Noisy readings are not flagged by the mask. The mask-aware model is more \emph{accurate} under noise (MAE $\times1.9$
+instead of $\times3.4$), because it saw noise in training. But its width grows only $\times1.05$, and coverage falls to
+0.47. Degradation the model cannot observe does not show up in its uncertainty.
+
+\paragraph{Cost.}
+The robustness is not free. On clean inputs the mask-aware model is slightly less accurate (median MAE 0.0346 vs
+0.0310) and wider (0.099 vs 0.086).
+
+\subsection{(c) Does uncertainty grow in the later temporal regime?}
+
+The test period (9--19 December) is harder to forecast than the validation period. Every learned point model's error
+grows by 13--32\% (Section~\ref{sec:test}), because the weeks are less regular and some week-earlier data are missing.
+The question is whether each method's intervals widen accordingly, or whether coverage simply drops.
+
+\begin{table}[H]
+\centering\small
+\caption{Validation vs test: error of the median, 80\% interval width and coverage.}
+\label{tab:regime}
+\tabin{tab_regime}
+\end{table}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\textwidth]{fig_regime_daily}
+\caption{Day by day across validation and test (seed 17): mean absolute error of the median (grey) and mean half-width
+of the 80\% interval (method colour).}
+\label{fig:regime_daily}
+\end{figure}
+
+\begin{table}[H]
+\centering\small
+\caption{Does a wider interval mean a larger error? Test period, per forecast.}
+\label{tab:width_error}
+\tabin{tab_width_error}
+\end{table}
+
+\paragraph{Answer to (c): partially.}
+The learned methods widen a little in the later regime, but not enough to keep their coverage.
+
+\emph{Error grows more than width.} From validation to test, the error of the median grows by 25--32\% for every
+method. The quantile LSTM, the ensemble, CQR and the mask-aware model widen their intervals by only 8--11\%. The static
+and MC-dropout intervals barely change ($\times1.00$ and $\times1.01$). Coverage therefore drops by 4--8 points
+(Table~\ref{tab:regime}):
+\begin{itemize}
+  \item quantile LSTM: 0.81 $\rightarrow$ 0.77;
+  \item deep ensemble: 0.86 $\rightarrow$ 0.81;
+  \item static residual intervals: 0.80 $\rightarrow$ 0.72;
+  \item MC dropout: 0.64 $\rightarrow$ 0.57.
+\end{itemize}
+The ensemble ends closest to nominal only because it started out \emph{over}-covering on validation.
+
+\begin{itemize}
+  \item \textbf{Post-hoc conformal calibration does not survive the shift.} CQR's 80\% intervals, calibrated to 0.80 on
+        validation, cover 0.76 on test. Even a clean split-conformal procedure, with a calibration sample unused for
+        model selection, would not be guaranteed here: its guarantee needs calibration and test data to be
+        exchangeable, and a temporal shift breaks exactly that assumption.
+  \item \textbf{Day by day, the quantile LSTM does react to unusual days} (Figure~\ref{fig:regime_daily}). On Sunday
+        11 December, one of the two days whose week-earlier data were missing and the worst day of the test period
+        (mean error 0.070), its half-width jumps to 0.064. The static intervals stay flat. The reaction is not specific,
+        though: on Sunday 18 December the width spikes just as much while the error stays moderate. The model has
+        learned that Sundays, and days with fallback features, are uncertain.
+  \item \textbf{Width is informative at the level of single forecasts} (Table~\ref{tab:width_error}). The rank
+        correlation between interval width and absolute error is about 0.5 for the quantile, Gaussian and ensemble
+        models. For the static intervals it is 0.32, and for MC dropout 0.12. For the quantile LSTM, forecasts in its
+        widest 20\% have six times the error of those in its narrowest 20\% (0.061 vs 0.010). So the width ranks
+        forecasts well by difficulty even when its absolute level is off.
+\end{itemize}
+
+\subsection{What the extension shows}
+
+The answer to the research question differs sharply between the three conditions (Table~\ref{tab:rq_summary}).
+
+\begin{table}[H]
+\centering\footnotesize
+\caption{Summary of the graduate research question.}
+\label{tab:rq_summary}
+\begin{tabular}{p{2.3cm}p{4.2cm}p{4.2cm}p{4.2cm}}
+\toprule
+condition & do intervals widen? & does coverage hold? & what made the difference \\
+\midrule
+(a) longer horizon & yes, $\times2.7$--$2.8$ for quantile / Gaussian / ensemble / CQR; $\times1.1$ for MC dropout & yes
+($\approx$0.76--0.77), except MC dropout (0.45 at 3 h) & modelling the outcome's spread, not only parameter
+uncertainty \\
+(b) degraded input & barely ($\times1.0$--$1.8$) for standard training; $\times1.4$--$2.0$ for mask-aware training &
+collapses for standard training; holds for mask-aware training on missing data, not on noise & training on degraded
+inputs, and an observable degradation signal \\
+(c) later regime & slightly ($\times1.0$--$1.1$) while the error grows $\times1.25$--$1.32$ & drops 4--8 points for all
+methods, CQR included & nothing tested here; would need recalibration on recent data \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Main lessons.}
+\begin{enumerate}
+  \item \textbf{Horizon.} The uncertainty a forecaster needs is mostly \emph{aleatoric}. Methods that learn the
+        conditional spread (pinball or Gaussian likelihood) handle horizon growth well. MC dropout alone does not.
+  \item \textbf{Degraded inputs.} Uncertainty does not grow by itself when inputs degrade. A network trained on clean
+        data is confidently wrong on inputs it never saw. Exposing it to degraded inputs during training, together with
+        a mask that flags them, gives intervals that grow in step with the error. Undetectable degradation, such as
+        noise, stays invisible to the uncertainty estimate.
+  \item \textbf{Temporal shift.} None of the methods adapts enough to the later regime, and post-hoc conformal
+        calibration on the validation period does not transfer across it. Interval widths still rank forecasts well
+        by difficulty, but their calibration has to be refreshed on recent data.
+  \item \textbf{Best overall.} On clean test inputs the quantile LSTM and the deep ensemble are tied (pinball 0.0120).
+        The ensemble is the best calibrated and reacts most to unfamiliar inputs, but it costs five training runs. The
+        mask-aware quantile LSTM is the only method whose uncertainty remains trustworthy when readings go missing.
+\end{enumerate}
+
+\paragraph{Limitations of the extension.}
+\begin{itemize}
+  \item The test period is only 11 days, so the regime analysis rests on two weeks and a handful of unusual days.
+  \item The corruptions are synthetic and independent across readings. Real sensor outages are bursty and correlated
+        across facilities.
+  \item The final model's one-hour window ($L=2$, chosen on clean validation data) makes it especially fragile to
+        missing recent readings. A longer window would soften condition (b) for the standard models.
+  \item The MC-dropout comparison uses a dropout network retrained for the purpose; the tuned model has none.
+  \item CQR and the static residual intervals are calibrated on the same validation period used for model selection.
+        CQR is therefore post-hoc conformal calibration without a finite-sample coverage guarantee.
+  \item All differences rest on three seeds (five for the ensemble).
+\end{itemize}

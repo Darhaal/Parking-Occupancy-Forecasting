@@ -1,0 +1,44 @@
+\section{Introduction}
+\label{sec:intro}
+
+Drivers who know how full a car park will be in an hour can choose where to go before they arrive, and operators can
+redirect traffic or adjust pricing before a facility saturates. This project forecasts the \textbf{occupancy rate}
+(occupied spaces / capacity) of 28 Birmingham car parks at four horizons: \textbf{30 minutes, 1 hour, 2 hours and
+3 hours} ahead of a forecast origin.
+
+The task is multi-output regression. One global network is shared by all facilities; facility identity enters through
+a learned embedding, and the network emits all four horizons in a single forward pass.
+
+\paragraph{Questions studied.}
+\begin{enumerate}
+  \item \emph{Core (all students).} How accurately can a global LSTM forecast occupancy from same-day history and
+        calendar information, and which modelling choices matter? The model is compared with deterministic baselines
+        and an MLP through controlled one-factor-at-a-time experiments and ablations.
+  \item \emph{Data-guided extension of the inputs.} The data audit (Section~\ref{sec:eda}) reveals strong weekly
+        periodicity. Can the network exploit occupancy observed one week earlier, and does that close the gap to a
+        strong seasonal baseline?
+  \item \emph{Graduate extension (MTH 5320).} \textbf{Do neural-network uncertainty estimates become less confident
+        when the forecast horizon increases, the input quality decreases, or the model encounters a later temporal
+        regime?} A quantile-regression LSTM trained with a custom pinball loss is compared with Monte Carlo dropout,
+        a heteroscedastic Gaussian LSTM, a deep ensemble and conformalized quantile regression.
+\end{enumerate}
+
+\paragraph{Evaluation protocol.}
+The data are split chronologically into training (Oct 4 -- Nov 25), validation (Nov 26 -- Dec 8) and test
+(Dec 9 -- Dec 19) periods. Every modelling decision uses the validation period.
+\begin{itemize}
+  \item All model families, uncertainty methods and corruption protocols were specified before any test outcome was
+        inspected.
+  \item Every network, including the probabilistic models of the graduate extension, is trained and frozen before
+        the first test evaluation (Section~\ref{sec:freeze}).
+  \item After that point the test period serves only for evaluation and clearly labelled post-hoc diagnosis. No test
+        result changes a fitted model or a modelling decision.
+\end{itemize}
+All forecasts are scored on the \emph{same} set of forecast origins for every horizon and model, so differences are
+never caused by different times of day.
+
+\paragraph{Reproducibility.}
+All results come from the accompanying notebook \code{MTH5320\_Project1.ipynb}. It reads the zip archive distributed by
+UCI and caches every trained network under a hash of its full configuration and seed. Re-running it reproduces every
+number in this report bit for bit on the same machine. Training from scratch takes about an hour on a 4-core laptop
+CPU: about 190 networks, 4 parallel single-threaded workers, Python~3.14, PyTorch~2.14.

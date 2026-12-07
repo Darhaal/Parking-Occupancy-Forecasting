@@ -1,0 +1,93 @@
+\section{Cold-start facility}
+\label{app:cold}
+
+\fac{BHMBRTARC01} has no training history, so it failed the train-only eligibility rule
+(Section~\ref{sec:eligibility}) and no facility embedding could be learned for it. It is still a realistic case: a new
+car park joins the network and needs forecasts from day one. The weekly-context model cannot be used here, because
+there is no week-earlier history and no training profile. The comparison therefore uses the \textbf{core} model in two
+forms:
+\begin{itemize}
+  \item the tuned core LSTM with a \textbf{neutral embedding}, the average of the 28 learned facility embeddings;
+  \item a core LSTM trained \textbf{without any facility input}, using the same hyperparameters and seeds.
+\end{itemize}
+Both are compared with persistence. These results are \emph{not} part of the aggregate test metrics.
+
+The facility has 88 readings on five test days (13, 14, 16, 17 and 18 December), giving 41 usable forecast origins;
+its mean occupancy is 0.777.
+
+\begin{table}[H]
+\centering\small
+\caption{Cold start: MAE on the unseen facility, and the same models on the 28 known facilities (test period).}
+\label{tab:coldstart}
+\tabin{tab_coldstart}
+\end{table}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.85\textwidth]{fig_coldstart}
+\caption{\fac{BHMBRTARC01} on one test day: forecasts from 09:00, 11:00 and 13:00 for a facility the model has
+never seen.}
+\label{fig:coldstart}
+\end{figure}
+
+\begin{itemize}
+  \item \textbf{Persistence} is excellent here (MAE 0.020). Stable, near-capacity occupancy is exactly the case where
+        ``nothing changes'' is the right forecast.
+  \item \textbf{The core LSTM with the neutral (average) embedding} is the worst option (0.094). To the network, the
+        mean of 28 embeddings is not a ``typical facility''; it is a point its head has never seen. Its forecasts follow
+        a generic daily shape, a steep morning rise toward 95\% and an afternoon decline (Figure~\ref{fig:coldstart}).
+  \item \textbf{A core LSTM trained without facility input} does better (0.062) but is still three times worse than
+        persistence. Without identity, the network can only predict an average facility's daily shape from the
+        same-day history, and this facility is not average: it is already about 80\% full at 08:00 and stays nearly flat
+        all day.
+  \item \textbf{Known facilities show the same ordering} (test): learned embedding 0.032, no facility input 0.040,
+        neutral embedding 0.055.
+\end{itemize}
+The global model's accuracy depends heavily on knowing which facility it is forecasting. For a new car park,
+persistence is the safe choice until enough history exists to estimate its embedding; fitting the embedding alone on
+the first few days would be the natural next step. With five days and 41 origins, these numbers are indicative only.
+
+\section{Facility summary}
+\label{app:facilities}
+
+\begin{table}[H]
+\centering\footnotesize
+\caption{All 30 facilities in the raw file (before cleaning), sorted by number of rows. Rates are
+occupancy/capacity before clipping; ``neg.'' and ``over cap.'' count negative and above-capacity readings.}
+\label{tab:facilities}
+\tabin{tab_facilities}
+\end{table}
+
+\section{Additional tables}
+\label{app:extra}
+
+\begin{table}[H]
+\centering\small
+\caption{Probabilistic models frozen before the test period (Section~\ref{sec:freeze}). Validation score: pinball loss
+(quantile), MAE (point, dropout 0.2), Gaussian negative log-likelihood (Gaussian).}
+\label{tab:prob_log}
+\tabin{tab_prob_log}
+\end{table}
+
+\begin{table}[H]
+\centering\small
+\caption{Robustness study: test MAE (median for probabilistic methods) for every corruption and severity. QR = quantile
+LSTM, QR-mask = mask-aware quantile LSTM, MC = MC dropout, Gauss = Gaussian LSTM, Ens.\ = deep ensemble, Static =
+static residual intervals, Pers.\ = persistence, Point = point LSTM.}
+\label{tab:robust_mae}
+\tabin{tab_robust_mae}
+\end{table}
+
+\begin{table}[H]
+\centering\small
+\caption{Robustness study: mean width of the 80\% interval.}
+\label{tab:robust_width}
+\tabin{tab_robust_width}
+\end{table}
+
+\begin{table}[H]
+\centering\small
+\caption{Robustness study: coverage of the 80\% interval.}
+\label{tab:robust_cov}
+\tabin{tab_robust_cov}
+\end{table}

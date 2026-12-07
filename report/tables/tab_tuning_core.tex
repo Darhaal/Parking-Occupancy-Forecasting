@@ -1,0 +1,62 @@
+\begin{tabular}{llrrrrrrrc}
+\toprule
+series & option & 30 min & 1 h & 2 h & 3 h & mean & s.d. & epochs & adopted \\
+\midrule
+E1 normalization & rate in [0,1] & 0.0163 & 0.0235 & 0.0390 & 0.0491 & 0.0320 & 0.0013 & 48 &  \\
+ & \textbf{z-score} & \textbf{0.0152} & \textbf{0.0225} & \textbf{0.0369} & \textbf{0.0466} & \textbf{0.0303} & \textbf{0.0001} & \textbf{30} & \checkmark \\
+ & raw counts & 0.0246 & 0.0300 & 0.0464 & 0.0612 & 0.0406 & 0.0010 & 86 &  \\
+\addlinespace
+E2 loss & MSE & 0.0152 & 0.0225 & 0.0369 & 0.0466 & 0.0303 & 0.0001 & 30 &  \\
+ & L1 (MAE) & 0.0139 & 0.0221 & 0.0369 & 0.0465 & 0.0299 & 0.0006 & 27 &  \\
+ & \textbf{Huber $\delta$=0.05} & \textbf{0.0143} & \textbf{0.0218} & \textbf{0.0365} & \textbf{0.0461} & \textbf{0.0297} & \textbf{0.0002} & \textbf{33} & \checkmark \\
+\addlinespace
+E3 output activation & identity & 0.0143 & 0.0218 & 0.0365 & 0.0461 & 0.0297 & 0.0002 & 33 &  \\
+ & \textbf{sigmoid} & \textbf{0.0154} & \textbf{0.0219} & \textbf{0.0355} & \textbf{0.0441} & \textbf{0.0292} & \textbf{0.0003} & \textbf{41} & \checkmark \\
+\addlinespace
+E4 history length L & 1 h (L=2) & 0.0153 & 0.0230 & 0.0379 & 0.0468 & 0.0308 & 0.0006 & 33 &  \\
+ & 2 h (L=4) & 0.0146 & 0.0216 & 0.0363 & 0.0460 & 0.0296 & 0.0002 & 42 &  \\
+ & \textbf{3 h (L=6)} & \textbf{0.0154} & \textbf{0.0219} & \textbf{0.0355} & \textbf{0.0441} & \textbf{0.0292} & \textbf{0.0003} & \textbf{41} & \checkmark \\
+ & 4 h (L=8) & 0.0153 & 0.0219 & 0.0355 & 0.0440 & 0.0292 & 0.0005 & 27 &  \\
+\addlinespace
+E5 hidden size & 16 & 0.0173 & 0.0235 & 0.0374 & 0.0464 & 0.0311 & 0.0002 & 42 &  \\
+ & 32 & 0.0160 & 0.0224 & 0.0366 & 0.0455 & 0.0301 & 0.0010 & 26 &  \\
+ & \textbf{64} & \textbf{0.0154} & \textbf{0.0219} & \textbf{0.0355} & \textbf{0.0441} & \textbf{0.0292} & \textbf{0.0003} & \textbf{41} & \checkmark \\
+ & 128 & 0.0151 & 0.0217 & 0.0349 & 0.0441 & 0.0289 & 0.0009 & 23 &  \\
+\addlinespace
+E6 LSTM layers & \textbf{1} & \textbf{0.0154} & \textbf{0.0219} & \textbf{0.0355} & \textbf{0.0441} & \textbf{0.0292} & \textbf{0.0003} & \textbf{41} & \checkmark \\
+ & 2 & 0.0153 & 0.0216 & 0.0349 & 0.0437 & 0.0289 & 0.0003 & 43 &  \\
+ & 3 & 0.0155 & 0.0219 & 0.0354 & 0.0442 & 0.0293 & 0.0003 & 33 &  \\
+\addlinespace
+E7 dropout & \textbf{0.0} & \textbf{0.0151} & \textbf{0.0211} & \textbf{0.0339} & \textbf{0.0434} & \textbf{0.0284} & \textbf{0.0003} & \textbf{33} & \checkmark \\
+ & 0.1 & 0.0154 & 0.0219 & 0.0355 & 0.0441 & 0.0292 & 0.0003 & 41 &  \\
+ & 0.2 & 0.0155 & 0.0219 & 0.0361 & 0.0456 & 0.0298 & 0.0008 & 27 &  \\
+ & 0.3 & 0.0159 & 0.0224 & 0.0361 & 0.0446 & 0.0297 & 0.0009 & 41 &  \\
+\addlinespace
+E8 weight decay & \textbf{0.0} & \textbf{0.0151} & \textbf{0.0211} & \textbf{0.0339} & \textbf{0.0434} & \textbf{0.0284} & \textbf{0.0003} & \textbf{33} & \checkmark \\
+ & 0.0001 & 0.0151 & 0.0211 & 0.0340 & 0.0434 & 0.0284 & 0.0003 & 33 &  \\
+ & 0.001 & 0.0151 & 0.0211 & 0.0339 & 0.0434 & 0.0284 & 0.0003 & 33 &  \\
+ & 0.01 & 0.0152 & 0.0211 & 0.0339 & 0.0433 & 0.0284 & 0.0004 & 33 &  \\
+\addlinespace
+E9 learning rate & 0.0003 & 0.0160 & 0.0225 & 0.0358 & 0.0451 & 0.0298 & 0.0005 & 44 &  \\
+ & \textbf{0.001} & \textbf{0.0151} & \textbf{0.0211} & \textbf{0.0339} & \textbf{0.0434} & \textbf{0.0284} & \textbf{0.0003} & \textbf{33} & \checkmark \\
+ & 0.003 & 0.0149 & 0.0214 & 0.0339 & 0.0436 & 0.0285 & 0.0006 & 19 &  \\
+ & 0.01 & 0.0148 & 0.0220 & 0.0342 & 0.0436 & 0.0287 & 0.0006 & 25 &  \\
+\addlinespace
+E10 LR schedule & \textbf{constant} & \textbf{0.0151} & \textbf{0.0211} & \textbf{0.0339} & \textbf{0.0434} & \textbf{0.0284} & \textbf{0.0003} & \textbf{33} & \checkmark \\
+ & cosine annealing & 0.0152 & 0.0213 & 0.0340 & 0.0438 & 0.0286 & 0.0002 & 34 &  \\
+ & reduce on plateau & 0.0157 & 0.0226 & 0.0356 & 0.0444 & 0.0296 & 0.0001 & 23 &  \\
+\addlinespace
+E11 batch size & 32 & 0.0150 & 0.0216 & 0.0346 & 0.0442 & 0.0288 & 0.0009 & 21 &  \\
+ & 64 & 0.0152 & 0.0214 & 0.0342 & 0.0440 & 0.0287 & 0.0012 & 21 &  \\
+ & \textbf{128} & \textbf{0.0151} & \textbf{0.0211} & \textbf{0.0339} & \textbf{0.0434} & \textbf{0.0284} & \textbf{0.0003} & \textbf{33} & \checkmark \\
+ & 256 & 0.0152 & 0.0219 & 0.0354 & 0.0450 & 0.0293 & 0.0004 & 34 &  \\
+\addlinespace
+E12 initialization & \textbf{PyTorch default} & \textbf{0.0151} & \textbf{0.0211} & \textbf{0.0339} & \textbf{0.0434} & \textbf{0.0284} & \textbf{0.0003} & \textbf{33} & \checkmark \\
+ & orthogonal + forget bias 1 & 0.0155 & 0.0221 & 0.0349 & 0.0445 & 0.0293 & 0.0004 & 27 &  \\
+\addlinespace
+E13 embedding dim & 2 & 0.0151 & 0.0221 & 0.0358 & 0.0452 & 0.0295 & 0.0008 & 26 &  \\
+ & \textbf{4} & \textbf{0.0151} & \textbf{0.0211} & \textbf{0.0339} & \textbf{0.0434} & \textbf{0.0284} & \textbf{0.0003} & \textbf{33} & \checkmark \\
+ & 8 & 0.0160 & 0.0228 & 0.0356 & 0.0450 & 0.0299 & 0.0017 & 21 &  \\
+ & 16 & 0.0156 & 0.0222 & 0.0343 & 0.0434 & 0.0289 & 0.0003 & 35 &  \\
+\bottomrule
+\end{tabular}

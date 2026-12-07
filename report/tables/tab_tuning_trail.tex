@@ -1,0 +1,21 @@
+\begin{tabular}{lllllrr}
+\toprule
+series & parameter & started from & lowest mean & adopted & val MAE & s.d. \\
+\midrule
+E1 normalization & scaling & rate in [0,1] & z-score & z-score & 0.0303 & 0.0001 \\
+E2 loss & loss & MSE & Huber $\delta$=0.05 & Huber $\delta$=0.05 & 0.0297 & 0.0002 \\
+E3 output activation & out\_act & identity & sigmoid & sigmoid & 0.0292 & 0.0003 \\
+E4 history length L & L & 3 h (L=6) & 4 h (L=8) & 3 h (L=6) & 0.0292 & 0.0003 \\
+E5 hidden size & hidden & 64 & 128 & 64 & 0.0292 & 0.0003 \\
+E6 LSTM layers & layers & 1 & 2 & 1 & 0.0292 & 0.0003 \\
+E7 dropout & dropout & 0.1 & 0.0 & 0.0 & 0.0284 & 0.0003 \\
+E8 weight decay & wd & 0.0 & 0.01 & 0.0 & 0.0284 & 0.0003 \\
+E9 learning rate & lr & 0.001 & 0.001 & 0.001 & 0.0284 & 0.0003 \\
+E10 LR schedule & schedule & constant & constant & constant & 0.0284 & 0.0003 \\
+E11 batch size & batch & 128 & 128 & 128 & 0.0284 & 0.0003 \\
+E12 initialization & init & PyTorch default & PyTorch default & PyTorch default & 0.0284 & 0.0003 \\
+E13 embedding dim & emb\_dim & 4 & 4 & 4 & 0.0284 & 0.0003 \\
+W1 history length (weekly) & L & 3 h (L=6) & 1 h (L=2) & 1 h (L=2) & 0.0255 & 0.0003 \\
+W2 hidden size (weekly) & hidden & 64 & 64 & 64 & 0.0255 & 0.0003 \\
+\bottomrule
+\end{tabular}

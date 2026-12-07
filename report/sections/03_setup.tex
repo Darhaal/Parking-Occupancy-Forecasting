@@ -1,0 +1,55 @@
+\section{Forecasting setup}
+\label{sec:setup}
+
+\paragraph{Origins and horizons.}
+A forecast is issued at an origin slot $t$ and predicts the occupancy rate at $t+h$ for $h\in\{1,2,4,6\}$ slots
+(30 min, 1 h, 2 h, 3 h). The last slot of the day is 16:30, so a 3-hour forecast requires $t\le$ 13:30. The origins are
+therefore \textbf{09:00, 09:30, \dots, 13:30}, ten per facility-day. An origin is kept only if its own value and all
+four targets were observed. The \emph{same} origins are used for every horizon, every model and every history length.
+
+\paragraph{History window.}
+The network sees the last $L$ slots up to and including the origin, never crossing midnight. For early origins with
+$L$ larger than the elapsed part of the day, the window is \textbf{left-padded}: padded steps have value 0 and
+observation mask 0. Every value of $L\in\{2,4,6,8\}$ is thus evaluated on exactly the same examples.
+
+\paragraph{Inputs of the core model.}
+\begin{itemize}
+  \item \emph{Per step}: the occupancy rate, with gaps filled by carrying the last observation forward (LOCF); the
+        observation mask; and $\sin$ and $\cos$ of the time of day.
+  \item \emph{Context}, broadcast to every step: a day-of-week one-hot vector and a facility embedding.
+\end{itemize}
+
+\paragraph{Weekly-context inputs (Section~\ref{sec:weekly}).}
+\begin{itemize}
+  \item the rate at the same slot one week earlier, for every history step;
+  \item the same quantity for each of the four \emph{target} slots;
+  \item availability masks for both.
+\end{itemize}
+When the week-earlier value is missing (the first week of data, and the days after the empty calendar days), it is
+replaced by the \textbf{training-period mean for that facility, weekday and slot}. On training days this fallback is
+computed leave-one-day-out, so a training example never sees its own target through the fallback.
+
+\paragraph{From stored windows to tensors.}
+Each forecast origin stores its raw history window (with NaN for missing readings), its week-earlier values and its
+four targets. A function \code{make\_inputs} turns these into network inputs for any configuration (history length,
+feature set, scaling). The input corruptions of Section~\ref{sec:ext} and the training-time augmentation act on the
+raw window \emph{before} LOCF and masking, so a corrupted input looks exactly like a naturally missing one.
+
+\begin{table}[H]
+\centering\small
+\caption{Forecast origins per period. ``Padded history'' counts origins whose 4-hour window starts before 08:00.
+``Week-earlier value missing'' is the share of origins where at least one target-slot lag uses the fallback.}
+\label{tab:samples}
+\tabin{tab_samples}
+\end{table}
+
+\paragraph{Leakage checks.}
+Three checks run in the notebook, and all pass:
+\begin{enumerate}
+  \item \emph{Chronology.} Every training origin precedes every validation origin, which precedes every test origin.
+  \item \emph{Direction.} History slots never lie after the origin, and week-earlier values come from day $d-7$.
+  \item \emph{Scrambling test} (the strongest). Every validation and test reading is overwritten with random noise and
+        the samples are rebuilt. The training inputs, targets, lag features and fallback profiles are then
+        bit-for-bit identical to the originals. No validation or test reading can influence training.
+\end{enumerate}
+The input scaler (z-score variant) and the fallback profile are fitted on training cells only.

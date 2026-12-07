@@ -1,0 +1,78 @@
+\section{Neural-network models and training procedure}
+\label{sec:models}
+
+\paragraph{Architecture.}
+All networks share one template (Figure~\ref{fig:arch}). At every step of the history window, the per-step inputs are
+concatenated with a context vector (weekday one-hot and facility embedding) and fed to an LSTM
+\citep{hochreiter1997}. The last hidden state $h_t$ passes through dropout and is concatenated with the context and,
+for the weekly model, the week-earlier values at the four target slots. A two-layer head,
+$\text{Linear}(H)\rightarrow\text{ReLU}\rightarrow\text{Dropout}\rightarrow\text{Linear}(\text{out})$, produces
+the output:
+\begin{itemize}
+  \item 4 units for point forecasts;
+  \item $4\times19$ units for the quantile model;
+  \item $4\times2$ units (mean and scale) for the Gaussian model.
+\end{itemize}
+The \textbf{MLP baseline} replaces the LSTM with two fully connected ReLU layers applied to the flattened window. The
+facility can be represented by a learned embedding (default), a fixed one-hot code, or not at all (ablation). For the
+cold-start facility the embedding is replaced by the mean of the learned embeddings.
+
+\begin{figure}[H]
+\centering
+\small
+\setlength{\fboxsep}{6pt}
+\fbox{\begin{minipage}{0.92\textwidth}
+\centering
+per-step inputs $[\,y,\ \text{mask},\ \sin t,\ \cos t,\ (y^{(-7)},\ \text{mask}^{(-7)})\,]$\\
+$\oplus$\ context $[\,\text{weekday one-hot},\ \text{facility embedding}\,]$ broadcast to every step\\[3pt]
+$\big\downarrow$\\[1pt]
+LSTM over $L$ steps, hidden size $H$, $n$ layers $\;\longrightarrow\;$ last hidden state $h_t$\\[3pt]
+$\big\downarrow$\\[1pt]
+head input: $[\,\text{dropout}(h_t)\ \oplus\ (y^{(-7)}\text{ at the 4 target slots} + \text{masks})\ \oplus\
+\text{context}\,]$\\
+$\rightarrow \text{Linear}(H)\rightarrow\text{ReLU}\rightarrow\text{Dropout}\rightarrow\text{Linear(out)}$\\[3pt]
+$\big\downarrow$\\[1pt]
+out $=4$ (point) $\;|\;$ $4\times19$ quantiles $\;|\;$ $4\times(\mu,\sigma)$ (Gaussian)
+\end{minipage}}
+\caption{Architecture template shared by all networks. Terms in parentheses are present only with weekly context.}
+\label{fig:arch}
+\end{figure}
+
+\paragraph{Training.}
+Mini-batch AdamW \citep{kingma2015,loshchilov2019} with gradient-norm clipping at 1.0. After every epoch the model is scored on
+the validation period: by MAE (rate units) for point models, mean pinball loss for quantile models, and Gaussian
+negative log-likelihood for Gaussian models. Training stops when the validation score has not improved for
+\code{patience} epochs, and the best checkpoint is restored. The test period is never used here. Training is
+single-threaded and seeded, so every run is deterministic. Independent runs are spread over four worker processes.
+
+\paragraph{Losses.}
+Point models use MSE, L1 or Huber loss (Section~\ref{sec:tuning}). The quantile model uses the pinball loss
+(Section~\ref{sec:ext}). The Gaussian model uses
+$\log\sigma + \tfrac12\big((y-\mu)/\sigma\big)^2$ with $\sigma=\operatorname{softplus}(\cdot)+10^{-3}$. All outputs
+are converted back to occupancy-rate units before scoring.
+
+\paragraph{Reference configuration.}
+Tuning starts from a conventional configuration, so every later change is measured against a sensible default:
+
+\begin{center}
+\small
+\begin{tabular}{lp{4.2cm}ll}
+\toprule
+setting & value & setting & value \\
+\midrule
+inputs & core (same-day history, time, weekday, facility) & history $L$ & 6 slots (3 h) \\
+scaling & occupancy rate in $[0,1]$ & hidden size / layers & 64 / 1 \\
+loss & MSE & dropout / weight decay & 0.1 / 0 \\
+output activation & identity & optimizer & AdamW, lr $10^{-3}$, constant \\
+facility & embedding, dimension 4 & batch size & 128 \\
+initialization & PyTorch default & early stopping & patience 15, max 150 epochs \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\begin{table}[H]
+\centering\small
+\caption{Reference LSTM (25,972 parameters), validation MAE for each seed.}
+\label{tab:reference}
+\tabin{tab_reference}
+\end{table}

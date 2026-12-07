@@ -1,0 +1,1758 @@
+\subsection*{Setup}
+\begin{lstlisting}
+import copy
+import hashlib
+import json
+import random
+import sys
+import textwrap
+import time
+import warnings
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+import matplotlib.dates as mdates
+from matplotlib.colors import LinearSegmentedColormap
+from matplotlib.patches import Patch
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+from joblib import Parallel, delayed
+from scipy.stats import norm, spearmanr
+from sklearn.decomposition import PCA
+from sklearn.linear_model import Ridge
+
+warnings.filterwarnings("ignore", category=UserWarning)
+warnings.filterwarnings("ignore", message="Mean of empty slice")
+warnings.filterwarnings("ignore", message="Degrees of freedom <= 0")
+pd.set_option("display.width", 160)
+pd.set_option("display.max_columns", 40)
+pd.set_option("display.precision", 4)
+
+# ---- paths, seeds, device ---------------------------------------------------------------
+DATA_ZIP = Path("project-1-dataset-parking+birmingham.zip")
+RUN_DIR = Path("artifacts") / "runs"
+RUN_DIR.mkdir(parents=True, exist_ok=True)
+SEEDS = [17, 42, 123]                 # every official comparison is repeated over these seeds
+ENSEMBLE_SEEDS = SEEDS + [7, 2016]    # five members for the deep ensemble
+DEVICE = torch.device("cpu")
+torch.set_num_threads(4)
+
+
+def set_seed(seed):
+    random.seed(seed)
+    np.random.seed(seed)
+    torch.manual_seed(seed)
+
+
+# ---- one consistent visual style for every figure ------------------------------------------
+INK, INK2, MUTED, GRID, AXIS, SURFACE = "#0b0b0b", "#52514e", "#898781", "#e1e0d9", "#c3c2b7", "#fcfcfb"
+BLUE, ORANGE, AQUA, YELLOW, MAGENTA, GREEN, VIOLET, RED = (
+    "#2a78d6", "#eb6834", "#1baf7a", "#eda100", "#e87ba4", "#008300", "#4a3aa7", "#e34948")
+SEQ_BLUES = LinearSegmentedColormap.from_list(
+    "seq_blues", ["#f4f8fd", "#cde2fb", "#86b6ef", "#3987e5", "#1c5cab", "#0d366b"])
+plt.rcParams.update({
+    "figure.figsize": (9, 4.2), "figure.dpi": 110, "savefig.dpi": 110,
+    "figure.facecolor": SURFACE, "axes.facecolor": SURFACE, "savefig.facecolor": SURFACE,
+    "axes.edgecolor": AXIS, "axes.labelcolor": INK2, "axes.titlecolor": INK,
+    "axes.titlesize": 10.5, "axes.titleweight": "bold", "axes.titlelocation": "left",
+    "axes.grid": True, "grid.color": GRID, "grid.linewidth": 0.6,
+    "axes.spines.top": False, "axes.spines.right": False,
+    "xtick.color": MUTED, "ytick.color": MUTED, "xtick.labelcolor": INK2, "ytick.labelcolor": INK2,
+    "axes.prop_cycle": plt.cycler(color=[BLUE, ORANGE, AQUA, YELLOW, MAGENTA, GREEN, VIOLET, RED]),
+    "lines.linewidth": 2, "lines.markersize": 5, "legend.frameon": False, "font.size": 9.5,
+})
+
+print(f"python {sys.version.split()[0]} | numpy {np.__version__} | pandas {pd.__version__} | "
+      f"torch {torch.__version__} | threads {torch.get_num_threads()}")
+\end{lstlisting}
+
+\subsection*{Data source and audit}
+\begin{lstlisting}
+raw = pd.read_csv(DATA_ZIP)                      # the archive contains a single CSV file
+raw["LastUpdated"] = pd.to_datetime(raw["LastUpdated"])
+raw["rate"] = raw["Occupancy"] / raw["Capacity"]
+raw["date"] = raw["LastUpdated"].dt.normalize()
+
+print(f"shape: {raw.shape[0]:,} rows x {raw.shape[1] - 2} original columns")
+print(f"facilities: {raw['SystemCodeNumber'].nunique()} | "
+      f"time span: {raw['LastUpdated'].min()} -> {raw['LastUpdated'].max()}")
+print(f"missing values per column: {raw.isna().sum().to_dict()}")
+raw.head()
+\end{lstlisting}
+
+\begin{lstlisting}
+# One row per facility: size, coverage and value range of its readings
+fac_summary = (
+    raw.groupby("SystemCodeNumber")
+    .agg(rows=("rate", "size"), n_capacities=("Capacity", "nunique"), capacity=("Capacity", "first"),
+         days=("date", "nunique"), first_day=("date", "min"), last_day=("date", "max"),
+         mean_rate=("rate", "mean"), min_rate=("rate", "min"), max_rate=("rate", "max"),
+         negative=("Occupancy", lambda o: int((o < 0).sum())),
+         over_capacity=("rate", lambda r: int((r > 1).sum())))
+    .sort_values("rows")
+)
+assert (fac_summary["n_capacities"] == 1).all(), "capacity should be constant per facility"
+fac_summary = fac_summary.drop(columns="n_capacities")
+fac_summary["first_day"] = fac_summary["first_day"].dt.strftime("%m-%d")
+fac_summary["last_day"] = fac_summary["last_day"].dt.strftime("%m-%d")
+fac_summary.round(3)
+\end{lstlisting}
+
+\begin{lstlisting}
+# Exact repeats: identical (facility, timestamp). Do any repeats disagree on occupancy?
+dup_key = raw.duplicated(["SystemCodeNumber", "LastUpdated"], keep="first")
+dup_full = raw.duplicated(["SystemCodeNumber", "LastUpdated", "Occupancy"], keep="first")
+print(f"rows repeating an earlier (facility, timestamp): {dup_key.sum()}")
+print(f"... of which identical in every column:          {dup_full.sum()}")
+assert (dup_key == dup_full).all()
+
+dups = raw.loc[dup_full]
+dup_dates = (dups.groupby(dups["date"].dt.strftime("%Y-%m-%d %a"))
+             .agg(duplicate_rows=("rate", "size"), facilities=("SystemCodeNumber", "nunique"))
+             .sort_values("duplicate_rows", ascending=False))
+dup_dates.head(8)
+\end{lstlisting}
+
+\begin{lstlisting}
+# Physically impossible or suspicious values
+neg = raw[raw["Occupancy"] < 0]
+print(f"negative occupancy: {len(neg)} rows, facilities: {neg['SystemCodeNumber'].value_counts().to_dict()}, "
+      f"values {sorted(neg['Occupancy'].unique())}")
+
+over = raw[raw["rate"] > 1]
+over_tab = (over.groupby("SystemCodeNumber")
+            .agg(rows_over=("rate", "size"), max_rate=("rate", "max"), median_excess=("rate", "median"))
+            .assign(share_of_rows=lambda t: t["rows_over"] / raw.groupby("SystemCodeNumber").size()[t.index],
+                    median_excess=lambda t: t["median_excess"] - 1)
+            .sort_values("rows_over", ascending=False))
+print(f"occupancy above capacity: {len(over)} rows ({len(over) / len(raw):.2%} of all rows), "
+      f"max rate {over['rate'].max():.3f}")
+
+fig, ax = plt.subplots(figsize=(9, 3.0))
+ax.barh(over_tab.index[::-1], over_tab["rows_over"][::-1], color=BLUE, height=0.6)
+for y, (n, mx) in enumerate(zip(over_tab["rows_over"][::-1], over_tab["max_rate"][::-1])):
+    ax.text(n + 3, y, f"{n} rows, max {mx:.1%}", va="center", color=INK2, fontsize=8.5)
+ax.set_xlabel("readings above listed capacity")
+ax.set_title("Over-capacity readings by facility (all within 4.1% of capacity)")
+ax.set_xlim(0, over_tab["rows_over"].max() * 1.35)
+ax.grid(axis="y", visible=False)
+plt.tight_layout()
+plt.show()
+over_tab.round(4)
+\end{lstlisting}
+
+\begin{lstlisting}
+# Coverage: readings per facility-day over the whole calendar
+all_days = pd.date_range(raw["date"].min(), raw["date"].max(), freq="D")
+missing_days = all_days.difference(raw["date"].unique())
+print("calendar days without any reading:", [d.strftime("%m-%d %a") for d in missing_days])
+
+per_fd = raw.loc[~dup_full].groupby(["SystemCodeNumber", "date"]).size()
+print("readings per facility-day (after removing duplicates):",
+      per_fd.value_counts().sort_index().to_dict())
+
+cov = per_fd.unstack("date").reindex(columns=all_days).fillna(0)
+cov = cov.loc[fac_summary.index[::-1]]          # same order as the summary table (most rows on top)
+fig, ax = plt.subplots(figsize=(10, 6.2))
+im = ax.imshow(cov.to_numpy(), aspect="auto", cmap=SEQ_BLUES, vmin=0, vmax=18, interpolation="nearest")
+ax.set_yticks(range(len(cov)), cov.index, fontsize=7.5)
+ticks = np.arange(0, len(all_days), 7)
+ax.set_xticks(ticks, [all_days[i].strftime("%b %d") for i in ticks], fontsize=8)
+ax.grid(False)
+cb = fig.colorbar(im, ax=ax, fraction=0.025, pad=0.01)
+cb.set_label("readings per day", color=INK2)
+ax.set_title("Coverage: readings per facility-day (white = no data)")
+plt.tight_layout()
+plt.show()
+\end{lstlisting}
+
+\begin{lstlisting}
+# Timestamp regularity: offset of each reading from the nearest :00 / :30 mark
+minutes = raw["LastUpdated"].dt.hour * 60 + raw["LastUpdated"].dt.minute + raw["LastUpdated"].dt.second / 60
+offset = minutes - 30 * np.rint(minutes / 30)
+print(f"|offset| <= 5 min: {(offset.abs() <= 5).mean():.1%} of readings;  max |offset| = {offset.abs().max():.1f} min")
+print(f"first reading of the day: {raw.groupby(['SystemCodeNumber', 'date'])['LastUpdated'].min().dt.time.min()} "
+      f"... last: {raw.groupby(['SystemCodeNumber', 'date'])['LastUpdated'].max().dt.time.max()}")
+
+fig, ax = plt.subplots(figsize=(9, 2.8))
+bins = np.arange(-15.5, 16.5, 1)
+ax.hist(offset, bins=bins, color=BLUE, rwidth=0.85)
+ax.set_xlabel("minutes from the nearest half-hour mark")
+ax.set_ylabel("readings")
+ax.set_title("Readings arrive close to, but not exactly on, a 30-minute schedule")
+plt.tight_layout()
+plt.show()
+\end{lstlisting}
+
+\subsection*{Cleaning and the 30-minute grid}
+\begin{lstlisting}
+TRAIN_END, VAL_END = pd.Timestamp("2016-11-25"), pd.Timestamp("2016-12-08")   # chronological split, see Section 5
+MIN_TRAIN_DAYS = 28
+
+dedup = raw.loc[~dup_full].copy()
+dedup["y"] = (dedup["Occupancy"] / dedup["Capacity"]).clip(0, 1)
+train_days = (dedup[dedup["date"] <= TRAIN_END].groupby("SystemCodeNumber")["date"].nunique()
+              .reindex(sorted(dedup["SystemCodeNumber"].unique()), fill_value=0))
+eligibility = pd.DataFrame({"training days": train_days, "eligible": train_days >= MIN_TRAIN_DAYS})
+ELIGIBLE = sorted(eligibility.index[eligibility["eligible"]])
+COLD_FACILITIES = list(eligibility.index[eligibility["training days"] == 0])
+print(f"eligible facilities: {len(ELIGIBLE)} of {len(eligibility)};  "
+      f"not eligible: {list(eligibility.index[~eligibility['eligible']])};  "
+      f"no training history (cold start): {COLD_FACILITIES}")
+eligibility.sort_values("training days").head(6)
+\end{lstlisting}
+
+\begin{lstlisting}
+SLOT0, N_SLOTS = 16, 18                                  # slot k = minutes // 30; grid = 08:00 (k=16) ... 16:30
+SLOT_LABELS = [f"{(SLOT0 + i) // 2:02d}:{30 * ((SLOT0 + i) % 2):02d}" for i in range(N_SLOTS)]
+DATES = pd.date_range("2016-10-04", "2016-12-19", freq="D")
+
+
+def snap_to_grid(frame):
+    # Assign each reading to its nearest half-hour slot; keep the reading closest to the slot centre.
+    out = frame.copy()
+    t = out["LastUpdated"]
+    minutes = t.dt.hour * 60 + t.dt.minute + t.dt.second / 60
+    out["slot"] = (np.rint(minutes / 30).astype(int) - SLOT0).clip(0, N_SLOTS - 1)
+    out["snap_dist"] = (minutes - 30 * (out["slot"] + SLOT0)).abs()
+    out["day"] = (t.dt.normalize() - DATES[0]).dt.days
+    out = out.sort_values("snap_dist", kind="stable")
+    snapped = out.drop_duplicates(["SystemCodeNumber", "day", "slot"], keep="first")
+    return snapped.sort_values(["SystemCodeNumber", "LastUpdated"]), len(out) - len(snapped)
+
+
+cold_raw = dedup[dedup["SystemCodeNumber"].isin(COLD_FACILITIES)].copy()
+main = dedup[dedup["SystemCodeNumber"].isin(ELIGIBLE)].copy()
+n_clipped = int(((main["rate"] < 0) | (main["rate"] > 1)).sum())
+grid_df, n_collisions = snap_to_grid(main)
+
+flow = pd.DataFrame(
+    [("raw file", len(raw), raw["SystemCodeNumber"].nunique()),
+     ("after removing exact duplicates", len(dedup), dedup["SystemCodeNumber"].nunique()),
+     ("eligible facilities only", len(main), main["SystemCodeNumber"].nunique()),
+     ("after resolving slot collisions", len(grid_df), grid_df["SystemCodeNumber"].nunique())],
+    columns=["step", "rows", "facilities"]).set_index("step")
+print(f"readings clipped into [0, 1]: {n_clipped}  |  slot collisions resolved: {n_collisions}")
+flow
+\end{lstlisting}
+
+\begin{lstlisting}
+FACILITIES = sorted(grid_df["SystemCodeNumber"].unique())
+FAC_INDEX = {f: i for i, f in enumerate(FACILITIES)}
+N_FAC, N_DAYS = len(FACILITIES), len(DATES)
+
+Y = np.full((N_FAC, N_DAYS, N_SLOTS), np.nan, dtype=np.float32)
+Y[grid_df["SystemCodeNumber"].map(FAC_INDEX).to_numpy(), grid_df["day"].to_numpy(),
+  grid_df["slot"].to_numpy()] = grid_df["y"].to_numpy()
+CAP = grid_df.groupby("SystemCodeNumber")["Capacity"].first().reindex(FACILITIES).to_numpy().astype(np.float32)
+OBS = ~np.isnan(Y)
+
+# Classify every empty cell of a facility-day that has data: interior gap or gap at the edge of the day
+present = OBS.any(axis=2)
+seen_before = np.concatenate([np.zeros_like(OBS[..., :1]), np.logical_or.accumulate(OBS, axis=2)[..., :-1]], axis=2)
+seen_after = np.concatenate([np.logical_or.accumulate(OBS[..., ::-1], axis=2)[..., ::-1][..., 1:],
+                             np.zeros_like(OBS[..., :1])], axis=2)
+interior = ~OBS & seen_before & seen_after & present[..., None]
+edge = ~OBS & present[..., None] & ~interior
+print(f"grid: {N_FAC} facilities x {N_DAYS} calendar days x {N_SLOTS} slots")
+print(f"facility-days with data: {present.sum():,}; complete (18/18 slots): {(OBS.sum(2) == 18).sum():,}")
+print(f"empty cells inside those days: {interior.sum()} interior + {edge.sum()} at the start/end of the day "
+      f"= {(interior.sum() + edge.sum()) / (present.sum() * N_SLOTS):.2%} of cells")
+\end{lstlisting}
+
+\subsection*{Chronological split}
+\begin{lstlisting}
+SPLITS = ["train", "val", "test"]
+SPLIT_OF_DAY = np.select([DATES <= TRAIN_END, DATES <= VAL_END], [0, 1], 2)
+DOW = DATES.dayofweek.to_numpy()                       # Monday = 0
+IS_TRAIN_DAY = SPLIT_OF_DAY == 0
+
+rows = []
+for k, name in enumerate(SPLITS):
+    days = SPLIT_OF_DAY == k
+    rows.append({"split": name, "first day": DATES[days][0].strftime("%a %b %d"),
+                 "last day": DATES[days][-1].strftime("%a %b %d"), "calendar days": int(days.sum()),
+                 "days with data": int(present[:, days].any(0).sum()), "facility-days": int(present[:, days].sum()),
+                 "readings": int(OBS[:, days].sum()),
+                 "weekdays covered": len(set(DOW[days & present.any(0)]))})
+split_table = pd.DataFrame(rows).set_index("split")
+split_table["share of readings"] = (split_table["readings"] / split_table["readings"].sum()).round(3)
+split_table
+\end{lstlisting}
+
+\begin{lstlisting}
+# Daily mean occupancy over the train and validation periods (test period deliberately not shown here)
+daily = np.nanmean(Y, axis=(0, 2))
+fig, ax = plt.subplots(figsize=(10, 3.4))
+for k, color in [(0, BLUE), (1, ORANGE)]:
+    sel = SPLIT_OF_DAY == k
+    ax.plot(DATES[sel], daily[sel], color=color, marker="o", markersize=3.5, linewidth=1.6, label=SPLITS[k])
+ax.axvspan(DATES[SPLIT_OF_DAY == 2][0] - pd.Timedelta(hours=12), DATES[-1] + pd.Timedelta(hours=12),
+           color=GRID, alpha=0.6, linewidth=0)
+ax.text(DATES[SPLIT_OF_DAY == 2][0] + pd.Timedelta(days=5.5), np.nanmin(daily[SPLIT_OF_DAY < 2]) + 0.01,
+        "test period\n(held out)", ha="center", color=INK2, fontsize=9)
+for d in missing_days:
+    ax.axvline(d, color=AXIS, linewidth=0.8)
+ax.set_ylabel("mean occupancy rate")
+ax.set_title("Daily mean occupancy across the 28 facilities (vertical rules: days without data)")
+ax.legend(loc="upper left", ncols=2)
+ax.xaxis.set_major_formatter(mdates.DateFormatter("%b %d"))
+plt.tight_layout()
+plt.show()
+print(f"mean occupancy rate  train: {np.nanmean(Y[:, SPLIT_OF_DAY == 0]):.3f} | "
+      f"val: {np.nanmean(Y[:, SPLIT_OF_DAY == 1]):.3f}")
+\end{lstlisting}
+
+\subsection*{Exploratory analysis of the training period}
+\begin{lstlisting}
+# Mean daily profile by day type, and per facility (training days only)
+tr = IS_TRAIN_DAY
+day_types = {"Mon–Fri": tr & (DOW < 5), "Saturday": tr & (DOW == 5), "Sunday": tr & (DOW == 6)}
+fig, ax = plt.subplots(figsize=(9, 3.6))
+x = np.arange(N_SLOTS)
+for (name, sel), color in zip(day_types.items(), [BLUE, ORANGE, AQUA]):
+    prof = np.nanmean(Y[:, sel], axis=(0, 1))
+    ax.plot(x, prof, color=color, marker="o", markersize=3.5)
+    ax.text(x[-1] + 0.25, prof[-1], name, color=INK2, va="center", fontsize=9)
+ax.set_xticks(x[::2], SLOT_LABELS[::2])
+ax.set_xlim(-0.5, N_SLOTS + 1.3)
+ax.set_ylabel("mean occupancy rate")
+ax.set_title("Average daily profile, training period")
+plt.tight_layout()
+plt.show()
+
+order = np.argsort(-np.nanmean(Y[:, tr], axis=(1, 2)))
+fig, axes = plt.subplots(4, 7, figsize=(13, 7), sharex=True, sharey=True)
+for ax, f in zip(axes.ravel(), order):
+    for sel, color in [(tr & (DOW < 5), BLUE), (tr & (DOW >= 5), ORANGE)]:
+        ax.plot(x, np.nanmean(Y[f, sel], axis=0), color=color, linewidth=1.6)
+    ax.set_title(FACILITIES[f], fontsize=7.5, fontweight="normal", color=INK2)
+    ax.set_ylim(0, 1.02)
+    ax.set_xticks([0, 8, 16], ["08:00", "12:00", "16:00"], fontsize=7)
+    ax.tick_params(axis="y", labelsize=7)
+fig.legend(handles=[Patch(color=BLUE, label="weekday mean"), Patch(color=ORANGE, label="weekend mean")],
+           loc="lower center", ncols=2, fontsize=9)
+fig.suptitle("Facility profiles differ in level and shape (training period, sorted by mean occupancy)",
+             x=0.01, ha="left", fontsize=10.5, fontweight="bold", color=INK)
+plt.tight_layout(rect=(0, 0.04, 1, 0.96))
+plt.show()
+\end{lstlisting}
+
+\begin{lstlisting}
+# How similar is a day to the same facility k days earlier? (mean absolute difference, training days only)
+lags = np.arange(1, 22)
+lag_mad = []
+for k in lags:
+    d = np.arange(k, N_DAYS)
+    both = IS_TRAIN_DAY[d] & IS_TRAIN_DAY[d - k]
+    diff = np.abs(Y[:, d[both]] - Y[:, d[both] - k])
+    lag_mad.append(np.nanmean(diff))
+lag_mad = np.array(lag_mad)
+
+fig, ax = plt.subplots(figsize=(9, 3.2))
+ax.plot(lags, lag_mad, color=BLUE, marker="o")
+weekly = lags % 7 == 0
+ax.scatter(lags[weekly], lag_mad[weekly], s=70, color=ORANGE, zorder=3, edgecolor=SURFACE, linewidth=2)
+for k in lags[weekly]:
+    ax.annotate(f"{k} days: {lag_mad[k - 1]:.3f}", (k, lag_mad[k - 1]), xytext=(0, 9),
+                textcoords="offset points", ha="center", va="bottom", color=INK2, fontsize=8.5)
+ax.set_xticks(lags)
+ax.set_xlabel("lag k (days)")
+ax.set_ylabel("mean |y(day) − y(day − k)|")
+ax.set_title("Occupancy repeats with a weekly period (training period)")
+plt.tight_layout()
+plt.show()
+print(f"lag 1 day: {lag_mad[0]:.3f}  |  lag 7 days: {lag_mad[6]:.3f}  ->  "
+      f"{lag_mad[0] / lag_mad[6]:.1f}x closer one week apart than one day apart")
+\end{lstlisting}
+
+\subsection*{Forecasting setup: origins, windows, features}
+\begin{lstlisting}
+ORIGINS = np.arange(2, 12)                 # grid slots 09:00 ... 13:30
+HORIZONS = np.array([1, 2, 4, 6])          # 30 min, 1 h, 2 h, 3 h ahead
+H_LABELS = ["30 min", "1 h", "2 h", "3 h"]
+L_MAX = 8                                  # longest history window studied (4 hours)
+
+# ---- training-period profile: facility x weekday x slot (fitted on training days only)
+Y0 = np.nan_to_num(Y)
+PROF_SUM = np.zeros((N_FAC, 7, N_SLOTS)); PROF_CNT = np.zeros((N_FAC, 7, N_SLOTS))
+for w in range(7):
+    sel = IS_TRAIN_DAY & (DOW == w)
+    PROF_SUM[:, w] = Y0[:, sel].sum(1)
+    PROF_CNT[:, w] = OBS[:, sel].sum(1)
+SLOT_SUM, SLOT_CNT = Y0[:, IS_TRAIN_DAY].sum(1), OBS[:, IS_TRAIN_DAY].sum(1)
+
+
+def train_profile(f, d, s):
+    # Training mean for (facility, weekday, slot); leave-one-day-out when day d is itself a training day.
+    f, d, s = np.broadcast_arrays(f, d, s)
+    w = DOW[d]
+    own = IS_TRAIN_DAY[d] & OBS[f, d, s]
+    own_val = np.where(own, Y0[f, d, s], 0.0)
+    num, den = PROF_SUM[f, w, s] - own_val, PROF_CNT[f, w, s] - own
+    num2, den2 = SLOT_SUM[f, s] - own_val, SLOT_CNT[f, s] - own        # fallback: ignore the weekday
+    return np.where(den > 0, num / np.maximum(den, 1), num2 / np.maximum(den2, 1))
+
+
+def weekly_lag(Yg, f, d, s):
+    # Rate at the same slot 7 days earlier, with the training profile as fallback; returns (value, available).
+    d7 = d - 7
+    v = np.where(d7 >= 0, Yg[f, np.clip(d7, 0, None), s], np.nan)
+    available = ~np.isnan(v)
+    return np.where(available, v, train_profile(f, d, s)), available
+
+
+def build_samples(Yg, cap, split_of_day, weekly=True):
+    # Enumerate every valid forecast origin of a grid Yg[facility, day, slot] and store its raw ingredients.
+    nF, nD, _ = Yg.shape
+    f, d, o = (a.ravel() for a in np.meshgrid(np.arange(nF), np.arange(nD), ORIGINS, indexing="ij"))
+    y = Yg[f[:, None], d[:, None], o[:, None] + HORIZONS]
+    keep = ~np.isnan(Yg[f, d, o]) & ~np.isnan(y).any(1)
+    f, d, o, y = f[keep], d[keep], o[keep], y[keep]
+    steps = o[:, None] + np.arange(1 - L_MAX, 1)              # grid slots of the history window
+    inday = steps >= 0
+    sc = np.clip(steps, 0, None)
+    hist = np.where(inday, Yg[f[:, None], d[:, None], sc], np.nan)
+    S = dict(fac=f, day=d, origin=o, dow=DOW[d], split=split_of_day[d], cap=cap[f].astype(np.float32),
+             y=y.astype(np.float32), hist=hist.astype(np.float32), inday=inday,
+             tod=((SLOT0 + steps) * 30).astype(np.float32), group=f * nD + d)
+    if weekly:
+        lag, avail = weekly_lag(Yg, f[:, None], d[:, None], sc)
+        S["lag"] = np.where(inday, lag, 0).astype(np.float32)
+        S["lag_av"] = (inday & avail).astype(np.float32)
+        fut = o[:, None] + HORIZONS
+        lag_fut, avail_fut = weekly_lag(Yg, f[:, None], d[:, None], fut)
+        S["lag_fut"], S["lag_fut_av"] = lag_fut.astype(np.float32), avail_fut.astype(np.float32)
+        S["prof_fut"] = train_profile(f[:, None], d[:, None], fut).astype(np.float32)
+    return S
+
+
+SAMPLES = build_samples(Y, CAP, SPLIT_OF_DAY)
+TR, VA, TE = (np.flatnonzero(SAMPLES["split"] == k) for k in range(3))
+Y_TR, Y_VA, Y_TE = (SAMPLES["y"][i] for i in (TR, VA, TE))
+GROUPS_VA, GROUPS_TE = SAMPLES["group"][VA], SAMPLES["group"][TE]
+
+# input scaler (used by the z-score variant) - training cells only
+RATE_MEAN, RATE_STD = float(np.nanmean(Y[:, IS_TRAIN_DAY])), float(np.nanstd(Y[:, IS_TRAIN_DAY]))
+
+counts = pd.DataFrame({
+    "forecast origins": [len(i) for i in (TR, VA, TE)],
+    "facility-days": [len(np.unique(SAMPLES["group"][i])) for i in (TR, VA, TE)],
+    "origins with padded history (L=8)": [int((~SAMPLES["inday"][i]).any(1).sum()) for i in (TR, VA, TE)],
+    "week-earlier value missing (any target)": [f"{(SAMPLES['lag_fut_av'][i] == 0).any(1).mean():.1%}"
+                                                for i in (TR, VA, TE)],
+}, index=SPLITS)
+counts
+\end{lstlisting}
+
+\begin{lstlisting}
+# ---- leakage checks ---------------------------------------------------------------------
+# 1) Chronology: every training origin precedes every validation origin, which precedes every test origin.
+assert SAMPLES["day"][TR].max() < SAMPLES["day"][VA].min() <= SAMPLES["day"][VA].max() < SAMPLES["day"][TE].min()
+
+# 2) Inputs only look backwards: history slots <= origin, week-earlier values come from day - 7.
+steps = SAMPLES["origin"][:, None] + np.arange(1 - L_MAX, 1)
+assert (steps <= SAMPLES["origin"][:, None]).all()
+
+# 3) Strongest check: overwrite every validation and test reading with noise, rebuild the samples, and confirm
+#    that the training inputs and targets are bit-for-bit unchanged.
+Y_scrambled = Y.copy()
+future = SPLIT_OF_DAY > 0
+Y_scrambled[:, future] = np.where(OBS[:, future], np.random.default_rng(0).random(Y[:, future].shape), np.nan)
+S_check = build_samples(Y_scrambled, CAP, SPLIT_OF_DAY)
+tr_check = np.flatnonzero(S_check["split"] == 0)
+for key in ["hist", "y", "lag", "lag_av", "lag_fut", "lag_fut_av", "prof_fut"]:
+    assert np.array_equal(SAMPLES[key][TR], S_check[key][tr_check], equal_nan=True), key
+print("leakage checks passed: training inputs and targets do not depend on any validation/test reading")
+\end{lstlisting}
+
+\begin{lstlisting}
+def locf(vals, obs):
+    # Last observation carried forward along the window; 0 before the first observation.
+    T = vals.shape[1]
+    idx = np.maximum.accumulate(np.where(obs, np.arange(T), -1), axis=1)
+    filled = np.take_along_axis(np.nan_to_num(vals), np.clip(idx, 0, None), axis=1)
+    return np.where(idx >= 0, filled, 0.0)
+
+
+def to_model_units(rate, cap, scaling):
+    if scaling == "rate":
+        return rate
+    if scaling == "zscore":
+        return (rate - RATE_MEAN) / RATE_STD
+    if scaling == "counts":
+        return rate * cap
+    raise ValueError(scaling)
+
+
+def to_rate(z, cap, scaling):
+    if scaling == "rate":
+        return z
+    if scaling == "zscore":
+        return z * RATE_STD + RATE_MEAN
+    return z / cap
+
+
+def make_inputs(cfg, idx, S=None, corruption=None, rng=None):
+    # Build the network inputs for samples `idx` under configuration `cfg`.
+    S = SAMPLES if S is None else S
+    L = cfg["L"]
+    vals = S["hist"][idx, -L:].copy()
+    obs = ~np.isnan(vals)
+    if corruption is not None:                         # degrade the same-day history only
+        vals, obs = corruption(vals, obs, rng)
+    cap = S["cap"][idx][:, None]
+    unit = lambda r: to_model_units(r, cap, cfg["scaling"])
+    chans = [unit(locf(vals, obs))]
+    if cfg["use_mask"]:
+        chans.append(obs.astype(np.float32))
+    if cfg["use_tod"]:
+        angle = 2 * np.pi * S["tod"][idx, -L:] / 1440
+        chans += [np.sin(angle), np.cos(angle)]
+    head = []
+    if cfg["weekly"]:
+        if cfg["hist_lag"]:
+            chans += [unit(S["lag"][idx, -L:]), S["lag_av"][idx, -L:]]
+        if cfg["fut_lag"]:
+            head += [unit(S["lag_fut"][idx]), S["lag_fut_av"][idx]]
+    n = len(idx)
+    static = np.eye(7, dtype=np.float32)[S["dow"][idx]] if cfg["use_dow"] else np.zeros((n, 0), np.float32)
+    head = np.concatenate(head, 1) if head else np.zeros((n, 0), np.float32)
+    return {"seq": torch.tensor(np.stack(chans, -1), dtype=torch.float32),
+            "static": torch.tensor(static), "head": torch.tensor(head, dtype=torch.float32),
+            "fac": torch.tensor(S["fac"][idx], dtype=torch.long), "cap": cap}
+\end{lstlisting}
+
+\subsection*{Deterministic baselines}
+\begin{lstlisting}
+def point_scores(pred, y):
+    # MAE and RMSE per horizon (rate units).
+    err = pred - y
+    return np.abs(err).mean(0), np.sqrt((err ** 2).mean(0))
+
+
+def score_table(preds, y):
+    rows = {}
+    for name, p in preds.items():
+        mae, rmse = point_scores(p, y)
+        rows[name] = {**{f"MAE {h}": v for h, v in zip(H_LABELS, mae)}, "MAE mean": mae.mean(),
+                      **{f"RMSE {h}": v for h, v in zip(H_LABELS, rmse)}}
+    return pd.DataFrame(rows).T
+
+
+def baseline_predictions(S, idx):
+    y_origin = S["hist"][idx, -1:]                     # observed by construction
+    lag_origin = S["lag"][idx, -1:]
+    return {
+        "Persistence": np.repeat(y_origin, len(HORIZONS), axis=1),
+        "Seasonal naive (lag-7)": S["lag_fut"][idx],
+        "Training profile": S["prof_fut"][idx],
+        "Lag-7 + level": np.clip(S["lag_fut"][idx] + (y_origin - lag_origin), 0, 1),
+    }
+
+
+BASE_VA = baseline_predictions(SAMPLES, VA)
+score_table(BASE_VA, Y_VA).round(4)
+\end{lstlisting}
+
+\begin{lstlisting}
+def ridge_features(cfg, idx):
+    # Flatten the network inputs and append a one-hot facility code (for linear models).
+    X = make_inputs(cfg, idx)
+    parts = [X["seq"].flatten(1).numpy(), X["static"].numpy(), X["head"].numpy(), np.eye(N_FAC)[X["fac"].numpy()]]
+    return np.concatenate(parts, 1)
+
+
+def fit_ridge(cfg, alphas=(1e-3, 1e-2, 1e-1, 1.0, 10.0)):
+    # Fit ridge on train for every alpha; keep the alpha with the lowest validation MAE.
+    Xtr, Xva = ridge_features(cfg, TR), ridge_features(cfg, VA)
+    best = None
+    for a in alphas:
+        model = Ridge(alpha=a).fit(Xtr, Y_TR)
+        mae = np.abs(np.clip(model.predict(Xva), 0, 1) - Y_VA).mean()
+        if best is None or mae < best[0]:
+            best = (mae, a, model)
+    return best[2], best[1]
+
+
+RIDGE_CFG = dict(L=6, scaling="rate", use_mask=True, use_tod=True, use_dow=True, weekly=False,
+                 hist_lag=True, fut_lag=True)
+ridge_core, a_core = fit_ridge(RIDGE_CFG)
+ridge_weekly, a_weekly = fit_ridge({**RIDGE_CFG, "weekly": True})
+RIDGE_VA = {"Ridge (core inputs)": np.clip(ridge_core.predict(ridge_features(RIDGE_CFG, VA)), 0, 1),
+            "Ridge (weekly inputs)": np.clip(ridge_weekly.predict(ridge_features({**RIDGE_CFG, "weekly": True}, VA)), 0, 1)}
+print(f"selected alpha: core {a_core}, weekly {a_weekly}")
+score_table({**BASE_VA, **RIDGE_VA}, Y_VA)[[f"MAE {h}" for h in H_LABELS] + ["MAE mean"]].round(4)
+\end{lstlisting}
+
+\subsection*{Neural-network models and training procedure}
+\begin{lstlisting}
+TAUS = np.round(np.arange(0.05, 0.951, 0.05), 2)          # 19 quantile levels 0.05 ... 0.95
+TAUS_T = torch.tensor(TAUS, dtype=torch.float32)
+N_H = len(HORIZONS)
+
+
+class Forecaster(nn.Module):
+    # Global multi-horizon forecaster: LSTM (or MLP) body + context + head.
+
+    def __init__(self, cfg, n_seq, n_static, n_head, n_out):
+        super().__init__()
+        self.cfg = cfg
+        H, p = cfg["hidden"], cfg["dropout"]
+        if cfg["fac"] == "embedding":
+            self.emb = nn.Embedding(N_FAC, cfg["emb_dim"])
+            fac_dim = cfg["emb_dim"]
+        elif cfg["fac"] == "onehot":
+            self.register_buffer("onehot", torch.eye(N_FAC))
+            fac_dim = N_FAC
+        else:
+            fac_dim = 0
+        ctx = n_static + fac_dim
+        if cfg["arch"] == "lstm":
+            self.rnn = nn.LSTM(n_seq + ctx, H, num_layers=cfg["layers"], batch_first=True,
+                               dropout=p if cfg["layers"] > 1 else 0.0)
+        else:
+            layers, d_in = [], cfg["L"] * n_seq + ctx
+            for _ in range(cfg["mlp_layers"]):
+                layers += [nn.Linear(d_in, H), nn.ReLU(), nn.Dropout(p)]
+                d_in = H
+            self.mlp = nn.Sequential(*layers)
+        self.drop = nn.Dropout(p)
+        self.head = nn.Sequential(nn.Linear(H + n_head + ctx, H), nn.ReLU(), nn.Dropout(p), nn.Linear(H, n_out))
+
+    def facility_vector(self, fac):
+        mode = self.cfg["fac"]
+        if mode == "embedding":
+            known = self.emb(fac.clamp(min=0))
+            neutral = self.emb.weight.mean(0, keepdim=True).expand_as(known)   # unseen facility -> average
+            return torch.where((fac < 0)[:, None], neutral, known)
+        if mode == "onehot":
+            return self.onehot[fac.clamp(min=0)] * (fac >= 0)[:, None]
+        return None
+
+    def forward(self, X):
+        ctx = [X["static"]]
+        fv = self.facility_vector(X["fac"])
+        if fv is not None:
+            ctx.append(fv)
+        ctx = torch.cat(ctx, 1)
+        seq = X["seq"]
+        if self.cfg["arch"] == "lstm":
+            steps = torch.cat([seq, ctx[:, None, :].expand(-1, seq.shape[1], -1)], 2)
+            h = self.rnn(steps)[0][:, -1]
+        else:
+            h = self.mlp(torch.cat([seq.flatten(1), ctx], 1))
+        return self.head(torch.cat([self.drop(h), X["head"], ctx], 1))
+
+
+def init_weights(model, scheme):
+    # 'default' keeps PyTorch's initialisation; 'orthogonal' = orthogonal recurrent weights, Xavier input/linear
+    # weights, zero biases and forget-gate bias 1 (Jozefowicz et al., 2015).
+    if scheme == "default":
+        return
+    H = model.cfg["hidden"]
+    for name, p in model.named_parameters():
+        if name.startswith("rnn.weight_hh"):
+            for g in range(4):
+                nn.init.orthogonal_(p.data[g * H:(g + 1) * H])
+        elif name.startswith("rnn.weight_ih") or (p.dim() == 2 and not name.startswith("emb")):
+            nn.init.xavier_uniform_(p)
+        elif name.startswith("rnn.bias"):
+            nn.init.zeros_(p)
+            if name.startswith("rnn.bias_ih"):
+                p.data[H:2 * H] = 1.0                       # gate order in PyTorch: input, forget, cell, output
+        elif "bias" in name:
+            nn.init.zeros_(p)
+
+
+N_OUT = {"point": N_H, "quantile": N_H * len(TAUS), "gaussian": N_H * 2}
+
+
+def split_output(out, kind, cfg):
+    # Network output in model units. The sigmoid option bounds the forecast to [0, 1] in *rate* space and then
+    # maps it to the model's units, so it is a valid range constraint under any affine scaling.
+    if kind == "point":
+        if cfg["out_act"] == "sigmoid":
+            assert cfg["scaling"] in ("rate", "zscore")
+            return to_model_units(torch.sigmoid(out), None, cfg["scaling"])
+        return out
+    if kind == "quantile":
+        return out.view(-1, N_H, len(TAUS))
+    mu, raw_sd = out.view(-1, N_H, 2).unbind(-1)
+    return mu, F.softplus(raw_sd) + 1e-3
+
+
+def pinball_loss(q, y):
+    # Mean pinball (quantile) loss over horizons and quantile levels; q: [B, H, K], y: [B, H].
+    e = y.unsqueeze(-1) - q
+    return torch.maximum(TAUS_T * e, (TAUS_T - 1) * e).mean()
+
+
+def gaussian_nll(mu, sd, y):
+    return (torch.log(sd) + 0.5 * ((y - mu) / sd) ** 2).mean()
+
+
+HUBER_DELTA = {"rate": 0.05, "zscore": 0.05 / RATE_STD, "counts": 0.05 * float(CAP.mean())}
+
+
+def loss_fn(out, y, kind, cfg):
+    if kind == "quantile":
+        return pinball_loss(out, y)
+    if kind == "gaussian":
+        return gaussian_nll(*out, y)
+    if cfg["loss"] == "l1":
+        return F.l1_loss(out, y)
+    if cfg["loss"] == "huber":
+        return F.huber_loss(out, y, delta=HUBER_DELTA[cfg["scaling"]])
+    return F.mse_loss(out, y)
+\end{lstlisting}
+
+\begin{lstlisting}
+CACHE_VERSION = 1
+
+
+def run_path(cfg, seed, kind, augment):
+    blob = json.dumps({"cfg": cfg, "seed": seed, "kind": kind, "augment": augment, "v": CACHE_VERSION},
+                      sort_keys=True)
+    return RUN_DIR / f"{kind}-{hashlib.sha1(blob.encode()).hexdigest()[:14]}.pt"
+
+
+def batch(X, b):
+    return {k: (v[b] if torch.is_tensor(v) else v[b.numpy()]) for k, v in X.items()}
+
+
+def output_to_rate(out, kind, cfg, cap):
+    # Convert outputs from model units to occupancy-rate units (numpy). cap: [n, 1].
+    s = cfg["scaling"]
+    if kind == "gaussian":
+        mu, sd = out
+        scale = {"rate": 1.0, "zscore": RATE_STD}.get(s, None)
+        return to_rate(mu, cap, s), sd * (1.0 / cap if scale is None else scale)
+    return to_rate(out, cap[..., None] if kind == "quantile" else cap, s)
+
+
+@torch.no_grad()
+def forecast(model, X, kind="point", mc_samples=0):
+    # Forecast in occupancy-rate units. With mc_samples > 0, dropout stays active and the draws are stacked
+    # along a new first axis (Monte Carlo dropout).
+    cfg = model.cfg
+    to_np = lambda o: tuple(t.numpy() for t in o) if isinstance(o, tuple) else o.numpy()
+    one = lambda: output_to_rate(to_np(split_output(model(X), kind, cfg)), kind, cfg, X["cap"])
+    model.eval()
+    if not mc_samples:
+        return one()
+    for m in model.modules():
+        if isinstance(m, nn.Dropout):
+            m.train()
+    draws = np.stack([one() for _ in range(mc_samples)])
+    model.eval()
+    return draws
+
+
+def predict_point(model, X):
+    return forecast(model, X, "point")
+
+
+def validation_score(model, X, y, kind):
+    # Selection criterion in rate units: MAE (point), mean pinball loss (quantile), Gaussian NLL (gaussian).
+    out = forecast(model, X, kind)
+    if kind == "point":
+        return float(np.abs(out - y).mean())
+    if kind == "quantile":
+        return float(pinball_loss(torch.tensor(out), torch.tensor(y)))
+    return float(gaussian_nll(torch.tensor(out[0]), torch.tensor(out[1]), torch.tensor(y)))
+
+
+def train_model(cfg, seed, kind="point", augment=None):
+    # Train one network on the training split with early stopping on validation; cached on disk.
+    path = run_path(cfg, seed, kind, augment)
+    set_seed(seed)
+    Xtr, Xva = make_inputs(cfg, TR), make_inputs(cfg, VA)
+    model = Forecaster(cfg, Xtr["seq"].shape[2], Xtr["static"].shape[1], Xtr["head"].shape[1], N_OUT[kind])
+    if path.exists():
+        ck = torch.load(path, weights_only=False)
+        model.load_state_dict(ck["state"])
+        return model, ck["log"]
+    threads = torch.get_num_threads()
+    torch.set_num_threads(1)          # single-threaded training gives identical results in every process
+    try:
+        log = _fit(model, cfg, seed, kind, augment, Xtr, Xva)
+    finally:
+        torch.set_num_threads(threads)
+    torch.save({"state": model.state_dict(), "log": log, "cfg": cfg}, path)
+    return model, log
+
+
+def _fit(model, cfg, seed, kind, augment, Xtr, Xva):
+    init_weights(model, cfg["init"])
+    ytr = torch.tensor(to_model_units(Y_TR, Xtr["cap"], cfg["scaling"]), dtype=torch.float32)
+    opt = torch.optim.AdamW(model.parameters(), lr=cfg["lr"], weight_decay=cfg["wd"])
+    if cfg["schedule"] == "cosine":
+        sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=cfg["max_epochs"])
+    elif cfg["schedule"] == "plateau":
+        sched = torch.optim.lr_scheduler.ReduceLROnPlateau(opt, factor=0.5, patience=5)
+    else:
+        sched = None
+    gen, rng = torch.Generator().manual_seed(seed), np.random.default_rng(seed)
+    n, bs = len(TR), cfg["batch"]
+    log = {"train": [], "val": [], "best_epoch": 0}
+    best, best_state, wait, t0 = np.inf, None, 0, time.time()
+    for epoch in range(cfg["max_epochs"]):
+        model.train()
+        perm, running = torch.randperm(n, generator=gen), 0.0
+        for start in range(0, n, bs):
+            b = perm[start:start + bs]
+            if augment:                                   # rebuild the batch with randomly degraded history
+                Xb = make_inputs(cfg, TR[b.numpy()], corruption=AUGMENTATIONS[augment], rng=rng)
+            else:
+                Xb = batch(Xtr, b)
+            loss = loss_fn(split_output(model(Xb), kind, cfg), ytr[b], kind, cfg)
+            opt.zero_grad(set_to_none=True)
+            loss.backward()
+            nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+            opt.step()
+            running += loss.item() * len(b)
+        val = validation_score(model, Xva, Y_VA, kind)
+        log["train"].append(running / n)
+        log["val"].append(val)
+        if sched is not None:
+            sched.step(val) if cfg["schedule"] == "plateau" else sched.step()
+        if val < best - 1e-6:
+            best, best_state, wait, log["best_epoch"] = val, copy.deepcopy(model.state_dict()), 0, epoch + 1
+        else:
+            wait += 1
+        if cfg["early_stop"] and wait >= cfg["patience"]:
+            break
+    if cfg["early_stop"]:
+        model.load_state_dict(best_state)
+    log["seconds"], log["epochs_run"], log["best_val"] = time.time() - t0, epoch + 1, best
+    return log
+
+
+def _train_job(cfg, seed, kind, augment):
+    train_model(cfg, seed, kind, augment)
+
+
+def train_many(jobs, n_workers=4):
+    # Train every (cfg, seed, kind, augment) job that is not cached yet in parallel worker processes
+    # (one CPU thread each), then load all of them here. Results do not depend on n_workers.
+    todo = {run_path(*j): j for j in jobs if not run_path(*j).exists()}
+    if todo:
+        Parallel(n_jobs=min(n_workers, len(todo)), backend="loky")(
+            delayed(_train_job)(*j) for j in todo.values())
+    return [train_model(*j) for j in jobs]
+
+
+AUGMENTATIONS = {}          # training-time input corruptions, defined in Section 14
+\end{lstlisting}
+
+\begin{lstlisting}
+BASE_CFG = dict(arch="lstm", weekly=False, hist_lag=True, fut_lag=True, scaling="rate", loss="mse",
+                out_act="identity", L=6, hidden=64, layers=1, mlp_layers=2, dropout=0.1, wd=0.0, lr=1e-3,
+                schedule="constant", batch=128, init="default", fac="embedding", emb_dim=4,
+                use_tod=True, use_dow=True, use_mask=True, max_epochs=150, patience=15, early_stop=True)
+
+MAE_COLS = [f"MAE {h}" for h in H_LABELS]
+X_ref = make_inputs(BASE_CFG, VA)
+rows = []
+for seed, (model, log) in zip(SEEDS, train_many([(BASE_CFG, s, "point", None) for s in SEEDS])):
+    mae = np.abs(predict_point(model, X_ref) - Y_VA).mean(0)
+    rows.append({"seed": seed, **dict(zip(MAE_COLS, mae)), "MAE mean": mae.mean(),
+                 "best epoch": log["best_epoch"]})
+print(f"parameters: {sum(p.numel() for p in model.parameters()):,}")
+pd.DataFrame(rows).set_index("seed").round(4)
+\end{lstlisting}
+
+\subsection*{Controlled tuning of the core LSTM}
+\begin{lstlisting}
+TUNING_RUNS, SERIES_LOG = [], []
+
+
+def val_rows(cfg, label, series, kind="point"):
+    # Validation MAE of every seed of one configuration (already trained).
+    X = make_inputs(cfg, VA)
+    rows = []
+    for s in SEEDS:
+        model, log = train_model(cfg, s, kind)
+        mae = np.abs(predict_point(model, X) - Y_VA).mean(0)
+        rows.append({"series": series, "option": label, "seed": s, **dict(zip(MAE_COLS, mae)),
+                     "MAE mean": mae.mean(), "best epoch": log["best_epoch"], "train s": log["seconds"]})
+    return rows
+
+
+def run_series(series, param, options, cfg, labels=None):
+    # One controlled series: vary `param` over `options`, everything else fixed at `cfg`.
+    labels = labels or [str(o) for o in options]
+    cfgs = [{**cfg, param: o} for o in options]
+    train_many([(c, s, "point", None) for c in cfgs for s in SEEDS])
+    runs = pd.DataFrame([r for c, lab in zip(cfgs, labels) for r in val_rows(c, lab, series)])
+    TUNING_RUNS.append(runs)
+    g = runs.groupby("option", sort=False)
+    summary = g[MAE_COLS + ["MAE mean"]].mean()
+    summary["std"] = g["MAE mean"].std()
+    summary["best epoch"] = g["best epoch"].mean()
+    current = labels[options.index(cfg[param])]
+    best = summary["MAE mean"].idxmin()
+    gain = summary.loc[current, "MAE mean"] - summary.loc[best, "MAE mean"]
+    adopted = best if gain > summary.loc[current, "std"] else current
+    summary["adopted"] = np.where(summary.index == adopted, "✓", "")
+    SERIES_LOG.append({"series": series, "parameter": param, "started from": current, "lowest mean": best,
+                       "adopted": adopted, "val MAE": summary.loc[adopted, "MAE mean"],
+                       "std": summary.loc[adopted, "std"]})
+    print(f"{series}: started from '{current}', lowest mean MAE '{best}' "
+          f"(gain {gain:.5f} vs seed std {summary.loc[current, 'std']:.5f}) -> adopted '{adopted}'")
+    return {**cfg, param: options[labels.index(adopted)]}, summary.round(5)
+\end{lstlisting}
+
+\subsection*{Reference runs and normalization (E1)}
+\begin{lstlisting}
+cfg, tab = run_series("E1 normalization", "scaling", ["rate", "zscore", "counts"], BASE_CFG,
+                      ["rate in [0,1]", "z-score", "raw counts"])
+tab
+\end{lstlisting}
+
+\subsection*{Loss function (E2) and output activation (E3)}
+\begin{lstlisting}
+cfg, tab = run_series("E2 loss", "loss", ["mse", "l1", "huber"], cfg, ["MSE", "L1 (MAE)", "Huber δ=0.05"])
+tab
+\end{lstlisting}
+
+\begin{lstlisting}
+cfg, tab = run_series("E3 output activation", "out_act", ["identity", "sigmoid"], cfg)
+tab
+\end{lstlisting}
+
+\subsection*{History length (E4), width (E5) and depth (E6)}
+\begin{lstlisting}
+cfg, tab = run_series("E4 history length L", "L", [2, 4, 6, 8], cfg, ["1 h (L=2)", "2 h (L=4)", "3 h (L=6)", "4 h (L=8)"])
+tab
+\end{lstlisting}
+
+\begin{lstlisting}
+cfg, tab = run_series("E5 hidden size", "hidden", [16, 32, 64, 128], cfg)
+tab
+\end{lstlisting}
+
+\begin{lstlisting}
+cfg, tab = run_series("E6 LSTM layers", "layers", [1, 2, 3], cfg)
+tab
+\end{lstlisting}
+
+\subsection*{Regularization: dropout (E7) and weight decay (E8)}
+\begin{lstlisting}
+cfg, tab = run_series("E7 dropout", "dropout", [0.0, 0.1, 0.2, 0.3], cfg)
+tab
+\end{lstlisting}
+
+\begin{lstlisting}
+cfg, tab = run_series("E8 weight decay", "wd", [0.0, 1e-4, 1e-3, 1e-2], cfg)
+tab
+\end{lstlisting}
+
+\subsection*{Optimization: learning rate (E9), schedule (E10) and batch size (E11)}
+\begin{lstlisting}
+cfg, tab = run_series("E9 learning rate", "lr", [3e-4, 1e-3, 3e-3, 1e-2], cfg)
+tab
+\end{lstlisting}
+
+\begin{lstlisting}
+cfg, tab = run_series("E10 LR schedule", "schedule", ["constant", "cosine", "plateau"], cfg,
+                      ["constant", "cosine annealing", "reduce on plateau"])
+tab
+\end{lstlisting}
+
+\begin{lstlisting}
+cfg, tab = run_series("E11 batch size", "batch", [32, 64, 128, 256], cfg)
+tab
+\end{lstlisting}
+
+\subsection*{Initialization (E12) and facility-embedding size (E13)}
+\begin{lstlisting}
+cfg, tab = run_series("E12 initialization", "init", ["default", "orthogonal"], cfg,
+                      ["PyTorch default", "orthogonal + forget bias 1"])
+tab
+\end{lstlisting}
+
+\begin{lstlisting}
+cfg, tab = run_series("E13 embedding dim", "emb_dim", [2, 4, 8, 16], cfg)
+CORE_CFG = dict(cfg)
+tab
+\end{lstlisting}
+
+\subsection*{Overview of the tuning path}
+\begin{lstlisting}
+all_runs = pd.concat(TUNING_RUNS, ignore_index=True)
+fig, axes = plt.subplots(4, 4, figsize=(13, 10.5), sharey=True)
+for ax, entry in zip(axes.ravel(), SERIES_LOG):
+    r = all_runs[all_runs["series"] == entry["series"]]
+    g = r.groupby("option", sort=False)["MAE mean"]
+    m, s = g.mean(), g.std()
+    for i, opt in enumerate(m.index):
+        chosen = opt == entry["adopted"]
+        ax.errorbar(i, m[opt], yerr=s[opt], fmt="o", color=ORANGE if chosen else BLUE,
+                    markersize=8 if chosen else 6, capsize=3, linewidth=1.5)
+        ax.scatter(np.full(len(r[r["option"] == opt]), i), r.loc[r["option"] == opt, "MAE mean"],
+                   s=9, color=MUTED, zorder=1)
+    ax.set_xticks(range(len(m)), ["\n".join(textwrap.fill(part, 13) for part in o.replace(" (", "\n(").split("\n")) for o in m.index], fontsize=7.5)
+    ax.set_xlim(-0.6, len(m) - 0.4)
+    ax.set_title(entry["series"], fontsize=9)
+for ax in axes.ravel()[len(SERIES_LOG):]:
+    ax.axis("off")
+fig.supylabel("validation MAE (mean of horizons)", color=INK2, fontsize=9.5)
+fig.legend(handles=[Patch(color=ORANGE, label="adopted (mean ± std over 3 seeds)"),
+                    Patch(color=BLUE, label="other options"), Patch(color=MUTED, label="individual seeds")],
+           loc="lower right", bbox_to_anchor=(0.98, 0.06), fontsize=9)
+fig.suptitle("Thirteen controlled series (validation MAE, rate units)", x=0.01, ha="left",
+             fontsize=11, fontweight="bold")
+plt.tight_layout(rect=(0.03, 0, 1, 0.97))
+plt.show()
+
+trail = pd.DataFrame(SERIES_LOG).set_index("series")
+trail[["parameter", "started from", "lowest mean", "adopted", "val MAE", "std"]].round(5)
+\end{lstlisting}
+
+\subsection*{Early stopping and the number of epochs}
+\begin{lstlisting}
+NO_ES_CFG = {**CORE_CFG, "early_stop": False}
+no_es = train_many([(NO_ES_CFG, s, "point", None) for s in SEEDS])
+with_es = train_many([(CORE_CFG, s, "point", None) for s in SEEDS])
+
+fig, axes = plt.subplots(1, 2, figsize=(11, 3.8))
+for (model, log), seed, color in zip(no_es, SEEDS, [BLUE, ORANGE, AQUA]):
+    ep = np.arange(1, len(log["val"]) + 1)
+    axes[0].plot(ep, log["train"], color=color, linewidth=1.4, label=f"seed {seed}")
+    axes[1].plot(ep, log["val"], color=color, linewidth=1.4, label=f"seed {seed}")
+for (model, log), color in zip(with_es, [BLUE, ORANGE, AQUA]):
+    axes[1].scatter(log["best_epoch"], log["best_val"], color=color, s=60, zorder=3, edgecolor=SURFACE, linewidth=2)
+    axes[1].axvline(log["epochs_run"], color=color, linewidth=0.8, alpha=0.6)
+axes[0].set_yscale("log")
+axes[0].set_title("Training loss (no early stopping)")
+axes[1].set_title("Validation MAE (dots: early-stopped checkpoints)")
+for ax in axes:
+    ax.set_xlabel("epoch")
+axes[0].set_ylabel("training loss")
+axes[1].set_ylabel("val MAE")
+axes[1].set_ylim(min(l["best_val"] for _, l in with_es) * 0.9, np.percentile(no_es[0][1]["val"], 95) * 1.15)
+axes[0].legend()
+plt.tight_layout()
+plt.show()
+
+pd.DataFrame({
+    "early stopping: best epoch": [l["best_epoch"] for _, l in with_es],
+    "early stopping: val MAE": [l["best_val"] for _, l in with_es],
+    "150 epochs: final val MAE": [l["val"][-1] for _, l in no_es],
+    "150 epochs: best val MAE seen": [min(l["val"]) for _, l in no_es],
+}, index=[f"seed {s}" for s in SEEDS]).round(5)
+\end{lstlisting}
+
+\subsection*{Weekly context: a data-guided extension of the inputs}
+\begin{lstlisting}
+WEEKLY_CFG = {**CORE_CFG, "weekly": True}
+train_many([(c, s, "point", None) for c in (CORE_CFG, WEEKLY_CFG) for s in SEEDS])
+runs = pd.DataFrame(val_rows(CORE_CFG, "core inputs", "W0") + val_rows(WEEKLY_CFG, "+ weekly context", "W0"))
+g = runs.groupby("option", sort=False)
+w0 = g[MAE_COLS + ["MAE mean"]].mean().assign(std=g["MAE mean"].std())
+w0.loc["Lag-7 + level (baseline)"] = [*point_scores(BASE_VA["Lag-7 + level"], Y_VA)[0],
+                                      point_scores(BASE_VA["Lag-7 + level"], Y_VA)[0].mean(), 0.0]
+w0.round(5)
+\end{lstlisting}
+
+\begin{lstlisting}
+cfg_w, tab = run_series("W1 history length (weekly)", "L", [2, 4, 6, 8], WEEKLY_CFG,
+                        ["1 h (L=2)", "2 h (L=4)", "3 h (L=6)", "4 h (L=8)"])
+display(tab)
+cfg_w, tab = run_series("W2 hidden size (weekly)", "hidden", [16, 32, 64, 128], cfg_w)
+FINAL_CFG = dict(cfg_w)
+tab
+\end{lstlisting}
+
+\begin{lstlisting}
+MLP_CORE_CFG = {**CORE_CFG, "arch": "mlp"}
+MLP_WEEKLY_CFG = {**FINAL_CFG, "arch": "mlp"}
+NN_MODELS = {"MLP (core)": MLP_CORE_CFG, "LSTM (core)": CORE_CFG,
+             "MLP (weekly)": MLP_WEEKLY_CFG, "LSTM (weekly)": FINAL_CFG}
+train_many([(c, s, "point", None) for c in NN_MODELS.values() for s in SEEDS])
+
+
+def nn_predictions(cfg, idx, S=None):
+    # Point forecasts of all seeds: array [seed, sample, horizon].
+    X = make_inputs(cfg, idx, S)
+    return np.stack([predict_point(train_model(cfg, s)[0], X) for s in SEEDS])
+
+
+def comparison_table(det_preds, nn_cfgs, idx, y):
+    rows = {}
+    for name, p in det_preds.items():
+        mae = np.abs(p - y).mean(0)
+        rows[name] = {**dict(zip(MAE_COLS, mae)), "MAE mean": mae.mean(), "± std (seeds)": np.nan}
+    for name, c in nn_cfgs.items():
+        mae = np.abs(nn_predictions(c, idx) - y).mean(1)              # [seed, horizon]
+        rows[name] = {**dict(zip(MAE_COLS, mae.mean(0))), "MAE mean": mae.mean(),
+                      "± std (seeds)": mae.mean(1).std(ddof=1)}
+    return pd.DataFrame(rows).T
+
+
+val_compare = comparison_table({**BASE_VA, **RIDGE_VA}, NN_MODELS, VA, Y_VA)
+val_compare.round(5)
+\end{lstlisting}
+
+\begin{lstlisting}
+def paired_bootstrap(err_a, err_b, groups, n_boot=4000, seed=0):
+    # Cluster bootstrap of the mean difference err_a - err_b (per horizon and averaged), resampling facility-days.
+    diff = np.column_stack([err_a - err_b, (err_a - err_b).mean(1)])
+    uniq, inv = np.unique(groups, return_inverse=True)
+    sums = np.zeros((len(uniq), diff.shape[1]))
+    np.add.at(sums, inv, diff)
+    counts = np.bincount(inv)
+    w = np.random.default_rng(seed).multinomial(len(uniq), np.full(len(uniq), 1 / len(uniq)), size=n_boot)
+    boot = (w @ sums) / (w @ counts)[:, None]
+    lo, hi = np.percentile(boot, [2.5, 97.5], axis=0)
+    return diff.mean(0), lo, hi
+
+
+def abs_err(name, idx, y, det_preds):
+    # Absolute errors [sample, horizon]; neural models are averaged over the three seeds' errors.
+    if name in det_preds:
+        return np.abs(det_preds[name] - y)
+    return np.abs(nn_predictions(NN_MODELS[name], idx) - y).mean(0)
+
+
+def bootstrap_table(pairs, idx, y, groups, det_preds):
+    rows = {}
+    for a, b in pairs:
+        d, lo, hi = paired_bootstrap(abs_err(a, idx, y, det_preds), abs_err(b, idx, y, det_preds), groups)
+        rows[f"{a}  −  {b}"] = {lab: f"{d[k]:+.4f} [{lo[k]:+.4f}, {hi[k]:+.4f}]"
+                               for k, lab in enumerate(H_LABELS + ["mean"])}
+    return pd.DataFrame(rows).T
+
+
+VAL_PAIRS = [("LSTM (weekly)", "LSTM (core)"), ("LSTM (weekly)", "Lag-7 + level"),
+             ("LSTM (weekly)", "Ridge (weekly inputs)"), ("LSTM (weekly)", "MLP (weekly)"),
+             ("LSTM (core)", "Persistence")]
+print("Validation: difference in MAE (negative = first model better), 95% cluster-bootstrap CI over facility-days")
+bootstrap_table(VAL_PAIRS, VA, Y_VA, GROUPS_VA, {**BASE_VA, **RIDGE_VA})
+\end{lstlisting}
+
+\subsection*{Ablations}
+\begin{lstlisting}
+ABLATIONS = {
+    "final model": {},
+    "no facility embedding": {"fac": "none"},
+    "one-hot facility instead of embedding": {"fac": "onehot"},
+    "no time-of-day features": {"use_tod": False},
+    "no weekday one-hot": {"use_dow": False},
+    "no observation mask": {"use_mask": False},
+    "no lag-7 at target slots": {"fut_lag": False},
+    "no lag-7 history channel": {"hist_lag": False},
+    "no weekly context (core inputs)": {"weekly": False},
+}
+abl_cfgs = {k: {**FINAL_CFG, **v} for k, v in ABLATIONS.items()}
+train_many([(c, s, "point", None) for c in abl_cfgs.values() for s in SEEDS])
+abl = pd.DataFrame([r for k, c in abl_cfgs.items() for r in val_rows(c, k, "ablation")])
+g = abl.groupby("option", sort=False)
+abl_tab = g[MAE_COLS + ["MAE mean"]].mean().assign(std=g["MAE mean"].std())
+ref = abl[abl["option"] == "final model"].set_index("seed")["MAE mean"]
+delta = abl.assign(delta=abl["MAE mean"] - abl["seed"].map(ref)).groupby("option", sort=False)["delta"]
+abl_tab["Δ vs final (paired by seed)"] = delta.mean()
+abl_tab["Δ std"] = delta.std()
+
+fig, ax = plt.subplots(figsize=(9, 3.8))
+d = abl_tab.drop(index="final model").sort_values("Δ vs final (paired by seed)")
+ax.barh(d.index, d["Δ vs final (paired by seed)"], xerr=d["Δ std"], color=BLUE, height=0.6,
+        error_kw={"ecolor": INK2, "capsize": 3, "linewidth": 1})
+ax.axvline(0, color=AXIS, linewidth=1)
+ax.set_xlabel("change in validation MAE when the component is removed (positive = worse)")
+ax.set_title("Ablations of the final model (mean ± std of seed-paired differences)")
+ax.grid(axis="y", visible=False)
+plt.tight_layout()
+plt.show()
+abl_tab.round(5)
+\end{lstlisting}
+
+\begin{lstlisting}
+NOFAC_CFG = {**CORE_CFG, "fac": "none"}
+train_many([(NOFAC_CFG, s, "point", None) for s in SEEDS])
+fac_effect = pd.DataFrame(val_rows(CORE_CFG, "core LSTM, learned embedding", "fac") +
+                          val_rows(NOFAC_CFG, "core LSTM, no facility input", "fac"))
+g = fac_effect.groupby("option", sort=False)
+display(g[MAE_COLS + ["MAE mean"]].mean().assign(std=g["MAE mean"].std()).round(4))
+
+# 2-D PCA projection of the core model's facility embedding (seed 17)
+core_model = train_model(CORE_CFG, SEEDS[0])[0]
+E = core_model.emb.weight.detach().numpy()
+P = PCA(n_components=2).fit(E)
+xy = P.transform(E)
+mean_rate = np.nanmean(Y[:, IS_TRAIN_DAY], axis=(1, 2))
+weekend_ratio = (np.nanmean(Y[:, IS_TRAIN_DAY & (DOW >= 5)], axis=(1, 2)) /
+                 np.nanmean(Y[:, IS_TRAIN_DAY & (DOW < 5)], axis=(1, 2)))
+
+fig, axes = plt.subplots(1, 2, figsize=(12, 4.8))
+for ax, val, label in [(axes[0], mean_rate, "mean training occupancy"),
+                       (axes[1], weekend_ratio, "weekend / weekday occupancy")]:
+    sc = ax.scatter(xy[:, 0], xy[:, 1], c=val, cmap=SEQ_BLUES, s=70, edgecolor=INK2, linewidth=0.5)
+    for (x0, y0), name in zip(xy, FACILITIES):
+        ax.annotate(name.replace("Others-", ""), (x0, y0), xytext=(4, 3), textcoords="offset points",
+                    fontsize=6.5, color=INK2)
+    fig.colorbar(sc, ax=ax, fraction=0.04).set_label(label, color=INK2)
+    ax.set_xlabel(f"PC1 ({P.explained_variance_ratio_[0]:.0%} of variance)")
+    ax.set_ylabel(f"PC2 ({P.explained_variance_ratio_[1]:.0%})")
+axes[0].set_title("Coloured by mean training occupancy")
+axes[1].set_title("Coloured by weekend / weekday ratio")
+fig.suptitle("Core-model facility embedding (PCA, seed 17)", x=0.01, ha="left", fontsize=10.5, fontweight="bold")
+plt.tight_layout(rect=(0, 0, 1, 0.94))
+plt.show()
+wk_profile = np.nanmean(Y[:, IS_TRAIN_DAY & (DOW < 5)], axis=1)
+props = {"mean occupancy": mean_rate, "weekend / weekday ratio": weekend_ratio,
+         "weekday amplitude (max − min)": wk_profile.max(1) - wk_profile.min(1), "capacity": CAP}
+pd.DataFrame({name: [spearmanr(xy[:, k], v)[0] for k in range(2)] for name, v in props.items()},
+             index=["PC1", "PC2"]).T.round(2).rename_axis("Spearman ρ with")
+\end{lstlisting}
+
+\subsection*{Freezing every model before the test period}
+\begin{lstlisting}
+def drop_recent(k):
+    # Remove the k most recent readings (including the origin).
+    def corrupt(vals, obs, rng):
+        obs = obs.copy()
+        if k:
+            obs[:, -k:] = False
+        return vals, obs
+    return corrupt
+
+
+def drop_random(p):
+    # Remove each reading independently with probability p.
+    def corrupt(vals, obs, rng):
+        return vals, obs & (rng.random(obs.shape) >= p)
+    return corrupt
+
+
+def add_noise(sigma):
+    # Gaussian measurement noise on every observed reading, clipped to [0, 1]; the mask is unchanged.
+    def corrupt(vals, obs, rng):
+        noisy = np.clip(vals + rng.normal(0.0, sigma, vals.shape), 0, 1)
+        return np.where(obs, noisy, vals), obs
+    return corrupt
+
+
+def mixed_corruption(vals, obs, rng, p_apply=0.5):
+    # Training-time augmentation: half of the examples get one randomly chosen degradation of random severity.
+    n, T = obs.shape
+    obs, vals = obs.copy(), vals.copy()
+    apply = rng.random(n) < p_apply
+    kind = rng.integers(0, 3, n)
+    pos = np.arange(T)[None, :]
+    trail = (apply & (kind == 0))[:, None] & (pos >= T - rng.integers(1, 4, n)[:, None])
+    rand = (apply & (kind == 1))[:, None] & (rng.random((n, T)) < rng.uniform(0.1, 0.5, n)[:, None])
+    obs &= ~(trail | rand)
+    noisy = np.clip(vals + rng.normal(size=(n, T)) * rng.uniform(0.01, 0.10, n)[:, None], 0, 1)
+    vals = np.where((apply & (kind == 2))[:, None] & obs, noisy, vals)
+    return vals, obs
+
+
+AUGMENTATIONS["mixed"] = mixed_corruption
+MC_CFG = {**FINAL_CFG, "dropout": 0.2}
+N_MC = 400
+
+jobs = ([(FINAL_CFG, s, "quantile", None) for s in SEEDS] + [(FINAL_CFG, s, "quantile", "mixed") for s in SEEDS] +
+        [(MC_CFG, s, "point", None) for s in SEEDS] + [(FINAL_CFG, s, "gaussian", None) for s in ENSEMBLE_SEEDS])
+trained = train_many(jobs)
+QR_MODELS = [m for m, _ in trained[0:3]]
+QRA_MODELS = [m for m, _ in trained[3:6]]
+MC_MODELS = [m for m, _ in trained[6:9]]
+GAUSS_MODELS = [m for m, _ in trained[9:]]
+POINT_MODELS = [train_model(FINAL_CFG, s)[0] for s in SEEDS]
+PROB_LOG = pd.DataFrame([{"model": f"{j[2]}{' + ' + j[3] if j[3] else ''}{' (dropout 0.2)' if j[0] is MC_CFG else ''}",
+                          "seed": j[1], "best epoch": log["best_epoch"], "best val score": log["best_val"]}
+                         for j, (_, log) in zip(jobs, trained)])
+print(f"frozen: {len(trained)} probabilistic networks + {len(POINT_MODELS)} final point networks")
+\end{lstlisting}
+
+\subsection*{Final test evaluation (point forecasts)}
+\begin{lstlisting}
+BASE_TE = baseline_predictions(SAMPLES, TE)
+RIDGE_TE = {"Ridge (core inputs)": np.clip(ridge_core.predict(ridge_features(RIDGE_CFG, TE)), 0, 1),
+            "Ridge (weekly inputs)": np.clip(ridge_weekly.predict(ridge_features({**RIDGE_CFG, "weekly": True}, TE)), 0, 1)}
+DET_TE = {**BASE_TE, **RIDGE_TE}
+test_compare = comparison_table(DET_TE, NN_MODELS, TE, Y_TE)
+rmse_rows = {name: point_scores(p, Y_TE)[1] for name, p in DET_TE.items()}
+rmse_rows.update({name: np.sqrt(((nn_predictions(c, TE) - Y_TE) ** 2).mean(1)).mean(0) for name, c in NN_MODELS.items()})
+test_rmse = pd.DataFrame(rmse_rows, index=[f"RMSE {h}" for h in H_LABELS]).T
+print(f"test origins: {len(TE):,} from {len(np.unique(GROUPS_TE))} facility-days")
+test_compare.join(test_rmse).round(4)
+\end{lstlisting}
+
+\begin{lstlisting}
+print("Test: difference in MAE (negative = first model better), 95% cluster-bootstrap CI over facility-days")
+bootstrap_table(VAL_PAIRS, TE, Y_TE, GROUPS_TE, DET_TE)
+\end{lstlisting}
+
+\begin{lstlisting}
+# MAE by horizon on the test period, key models
+SHOW = {"Persistence": MUTED, "Lag-7 + level": ORANGE, "Ridge (weekly inputs)": YELLOW,
+        "LSTM (core)": BLUE, "LSTM (weekly)": AQUA}
+fig, ax = plt.subplots(figsize=(8.5, 4))
+x = np.arange(N_H)
+for name, color in SHOW.items():
+    m = test_compare.loc[name, MAE_COLS].to_numpy(dtype=float)
+    ax.plot(x, m, color=color, marker="o", label=name)
+ax.set_xticks(x, H_LABELS)
+ax.set_xlim(-0.2, N_H - 0.8)
+ax.set_xlabel("forecast horizon")
+ax.set_ylabel("test MAE (occupancy rate)")
+ax.set_title("Test error grows with the horizon, but much more slowly with weekly context")
+ax.legend(loc="upper left")
+plt.tight_layout()
+plt.show()
+\end{lstlisting}
+
+\begin{lstlisting}
+# Where are the errors? Test MAE (mean over horizons) by origin time, facility, day type and lag availability
+err = {name: abs_err(name, TE, Y_TE, DET_TE).mean(1) for name in ["Persistence", "Lag-7 + level", "LSTM (core)", "LSTM (weekly)"]}
+info = pd.DataFrame({"origin": [SLOT_LABELS[o] for o in SAMPLES["origin"][TE]],
+                     "facility": [FACILITIES[f] for f in SAMPLES["fac"][TE]],
+                     "day type": np.where(SAMPLES["dow"][TE] >= 5, "weekend", "weekday"),
+                     "lag-7 available": np.where(SAMPLES["lag_fut_av"][TE].all(1), "yes", "no (fallback)"),
+                     "test week": np.where(SAMPLES["day"][TE] <= (pd.Timestamp("2016-12-15") - DATES[0]).days,
+                                           "Dec 9–15", "Dec 16–19"),
+                     **err})
+cols = list(err)
+
+fig, axes = plt.subplots(1, 2, figsize=(13, 6.0), gridspec_kw={"width_ratios": [1, 1.6]})
+by_origin = info.groupby("origin")[cols].mean()
+for name, color in zip(cols, [MUTED, ORANGE, BLUE, AQUA]):
+    axes[0].plot(by_origin.index, by_origin[name], marker="o", color=color, label=name)
+axes[0].set_title("Test MAE by forecast origin")
+axes[0].set_xlabel("origin time")
+axes[0].tick_params(axis="x", labelsize=8, rotation=45)
+axes[0].legend(fontsize=8)
+by_fac = info.groupby("facility")[cols].mean().sort_values("LSTM (weekly)")
+yy = np.arange(len(by_fac))
+axes[1].barh(yy + 0.2, by_fac["LSTM (weekly)"], height=0.4, color=AQUA, label="LSTM (weekly)")
+axes[1].barh(yy - 0.2, by_fac["Lag-7 + level"], height=0.4, color=ORANGE, label="Lag-7 + level")
+axes[1].set_yticks(yy, [f.replace("Others-", "") for f in by_fac.index], fontsize=7.5)
+axes[1].set_title("Test MAE by facility")
+axes[1].grid(axis="y", visible=False)
+axes[1].legend(fontsize=8, loc="lower right")
+plt.tight_layout()
+plt.show()
+
+pd.concat([info.groupby(k)[cols].mean().rename(index=lambda v, k=k: f"{k}: {v}")
+           for k in ["day type", "test week", "lag-7 available"]]).round(4)
+\end{lstlisting}
+
+\begin{lstlisting}
+full_lag = SAMPLES["lag_fut_av"].all(1)
+print("share of origins with at least one week-earlier value replaced by the fallback: " +
+      ", ".join(f"{n} {1 - full_lag[i].mean():.1%}" for n, i in zip(SPLITS, (TR, VA, TE))))
+print("test fallback days:", sorted({DATES[d].strftime('%a %d %b') for d in SAMPLES['day'][TE][~full_lag[TE]]}))
+m = full_lag[TE]
+print(f"\nTest origins with all week-earlier values observed ({m.sum():,} of {len(m):,}): "
+      "difference in MAE, 95% cluster-bootstrap CI")
+bootstrap_table(VAL_PAIRS[:3], TE[m], Y_TE[m], GROUPS_TE[m], {k: v[m] for k, v in DET_TE.items()})
+\end{lstlisting}
+
+\begin{lstlisting}
+# Forecast trajectories for two test facility-days (origins 09:00, 11:00, 13:00)
+X_te_final = make_inputs(FINAL_CFG, TE)
+pred_te_final = np.mean([predict_point(m, X_te_final) for m in POINT_MODELS], axis=0)
+pred_te_core = nn_predictions(CORE_CFG, TE).mean(0)
+examples = [("Shopping", "2016-12-17"), ("BHMBCCTHL01", "2016-12-13")]
+fig, axes = plt.subplots(1, 2, figsize=(13, 3.9), sharey=True)
+for ax, (fac, day) in zip(axes, examples):
+    f, d = FAC_INDEX[fac], (pd.Timestamp(day) - DATES[0]).days
+    ax.plot(np.arange(N_SLOTS), Y[f, d], color=INK, marker="o", markersize=3.5, linewidth=1.6, label="observed")
+    for o in (2, 6, 10):
+        k = np.flatnonzero((SAMPLES["fac"][TE] == f) & (SAMPLES["day"][TE] == d) & (SAMPLES["origin"][TE] == o))
+        if len(k) == 0:
+            continue
+        xs = np.r_[o, o + HORIZONS]
+        for pred, color, lab in [(pred_te_core, BLUE, "LSTM (core)"), (pred_te_final, AQUA, "LSTM (weekly)")]:
+            ax.plot(xs, np.r_[Y[f, d, o], pred[k[0]]], color=color, marker="o", markersize=4, linewidth=1.4,
+                    label=lab if o == 2 else None)
+        ax.axvline(o, color=GRID, linewidth=1)
+    ax.set_xticks(np.arange(0, N_SLOTS, 2), SLOT_LABELS[::2], fontsize=8)
+    ax.set_title(f"{fac}, {pd.Timestamp(day):%a %d %b}")
+axes[0].set_ylabel("occupancy rate")
+axes[0].legend(fontsize=8, loc="lower right")
+plt.tight_layout()
+plt.show()
+\end{lstlisting}
+
+\begin{lstlisting}
+# Validation vs test: how much does each model degrade in the later regime?
+shift = pd.DataFrame({"val MAE": val_compare["MAE mean"], "test MAE": test_compare["MAE mean"]})
+shift["test / val"] = shift["test MAE"] / shift["val MAE"]
+print("mean occupancy rate at the forecast targets: "
+      + ", ".join(f"{n} {SAMPLES['y'][i].mean():.3f}" for n, i in zip(SPLITS, (TR, VA, TE))))
+shift.round(4)
+\end{lstlisting}
+
+\subsection*{The probabilistic models}
+\begin{lstlisting}
+PROB_LOG
+\end{lstlisting}
+
+\begin{lstlisting}
+Z = norm.ppf(TAUS)
+LEVELS = np.round(1 - 2 * TAUS[:9], 2)                 # central levels 0.9, 0.8, ..., 0.1 (quantile pairs k, K-1-k)
+UQ_COLORS = {"Quantile LSTM": BLUE, "Quantile LSTM (mask-aware)": AQUA, "MC dropout": ORANGE,
+             "Gaussian LSTM": VIOLET, "Deep ensemble": MAGENTA, "CQR": GREEN, "Static residual intervals": YELLOW}
+
+
+def finalize(q):
+    return np.clip(np.sort(q, axis=-1), 0, 1)
+
+
+def cqr_corrections(q_raw, y):
+    # Conformal widening [horizon, level] from calibration data (Romano et al., 2019), per horizon and level.
+    q = np.sort(q_raw, -1)
+    n, corr = len(y), np.zeros((N_H, len(LEVELS)))
+    for k, level in enumerate(LEVELS):
+        score = np.maximum(q[..., k] - y, y - q[..., -1 - k])                     # [n, H]
+        corr[:, k] = np.quantile(score, min(1.0, np.ceil((n + 1) * level) / n), axis=0, method="higher")
+    return corr
+
+
+def apply_cqr(q_raw, corr):
+    q = np.sort(q_raw, -1).copy()
+    for k in range(len(LEVELS)):
+        q[..., k] -= corr[:, k]
+        q[..., -1 - k] += corr[:, k]
+    return q
+
+
+def all_quantiles(X):
+    # Forecast quantiles of every method for one input set: {method: [array (n, H, K) per seed]}, plus raw QR outputs.
+    raw_qr = [forecast(m, X, "quantile") for m in QR_MODELS]
+    raw_qra = [forecast(m, X, "quantile") for m in QRA_MODELS]
+    out = {"Quantile LSTM": [finalize(q) for q in raw_qr],
+           "Quantile LSTM (mask-aware)": [finalize(q) for q in raw_qra],
+           "CQR": [finalize(apply_cqr(q, c)) for q, c in zip(raw_qr, CQR_CORR)]}
+    out["MC dropout"] = [finalize(np.moveaxis(np.quantile(forecast(m, X, "point", N_MC), TAUS, axis=0), 0, -1))
+                         for m in MC_MODELS]
+    gs = [forecast(m, X, "gaussian") for m in GAUSS_MODELS]
+    out["Gaussian LSTM"] = [finalize(mu[..., None] + sd[..., None] * Z) for mu, sd in gs[:len(SEEDS)]]
+    mu_bar = np.mean([mu for mu, _ in gs], 0)
+    var = np.mean([sd ** 2 + mu ** 2 for mu, sd in gs], 0) - mu_bar ** 2
+    out["Deep ensemble"] = [finalize(mu_bar[..., None] + np.sqrt(var)[..., None] * Z)]
+    points = [predict_point(m, X) for m in POINT_MODELS]
+    out["Static residual intervals"] = [finalize(p[..., None] + r[None]) for p, r in zip(points, RESID_Q)]
+    return out, {"Quantile LSTM": raw_qr, "Quantile LSTM (mask-aware)": raw_qra}, points
+
+
+def prob_metrics(Q, y):
+    # Per-horizon metrics of sorted quantiles Q [n, H, K] against y [n, H].
+    e = y[..., None] - Q
+    m = {"pinball": np.maximum(TAUS * e, (TAUS - 1) * e).mean(axis=(0, 2)),
+         "median MAE": np.abs(Q[..., 9] - y).mean(0)}
+    for k, level in enumerate(LEVELS):
+        lo, hi, a = Q[..., k], Q[..., -1 - k], 1 - level
+        m[f"cov{level}"] = ((y >= lo) & (y <= hi)).mean(0)
+        m[f"width{level}"] = (hi - lo).mean(0)
+        m[f"IS{level}"] = ((hi - lo) + 2 / a * (lo - y) * (y < lo) + 2 / a * (y - hi) * (y > hi)).mean(0)
+    return m
+
+
+def method_table(qdict, y):
+    # One row per method: metrics averaged over horizons and seeds.
+    keys = {"pinball": "pinball", "median MAE": "median MAE", "cov 50%": "cov0.5", "cov 80%": "cov0.8",
+            "cov 90%": "cov0.9", "width 80%": "width0.8", "width 90%": "width0.9", "IS 80%": "IS0.8", "IS 90%": "IS0.9"}
+    rows = {}
+    for name, qs in qdict.items():
+        ms = [prob_metrics(q, y) for q in qs]
+        rows[name] = {col: np.mean([m[key].mean() for m in ms]) for col, key in keys.items()}
+    return pd.DataFrame(rows).T
+
+
+def crossing_rates(raw):
+    # Raw quantile outputs: share of forecasts (sample x horizon) with at least one crossing, share of crossed
+    # adjacent pairs, and the mean size of a crossing (rate units).
+    d = np.concatenate([np.diff(q, axis=-1) for q in raw])
+    return {"crossing (any)": (d < 0).any(-1).mean(), "crossing (pairs)": (d < 0).mean(),
+            "crossing size": -d[d < 0].mean()}
+
+
+# calibration-set quantities, estimated on the validation period only
+X_VA_F, X_TE_F = make_inputs(FINAL_CFG, VA), make_inputs(FINAL_CFG, TE)
+CQR_CORR = [cqr_corrections(forecast(m, X_VA_F, "quantile"), Y_VA) for m in QR_MODELS]
+RESID_Q = [np.quantile(Y_VA - predict_point(m, X_VA_F), TAUS, axis=0).T for m in POINT_MODELS]
+
+Q_VA, RAW_VA, PTS_VA = all_quantiles(X_VA_F)
+Q_TE, RAW_TE, PTS_TE = all_quantiles(X_TE_F)
+print("CQR widening (rate units) of the 80% interval by horizon, seed 17:", np.round(CQR_CORR[0][:, 1], 4))
+\end{lstlisting}
+
+\subsection*{Results with clean inputs}
+\begin{lstlisting}
+uq_val, uq_test = method_table(Q_VA, Y_VA), method_table(Q_TE, Y_TE)
+for name in RAW_TE:
+    for table, raw in [(uq_test, RAW_TE[name]), (uq_val, RAW_VA[name])]:
+        for col, v in crossing_rates(raw).items():
+            table.loc[name, col] = v
+point_te = np.abs(np.array(PTS_TE) - Y_TE).mean()
+print(f"point LSTM (same architecture) test MAE: {point_te:.4f}")
+pd.concat({"validation": uq_val, "test": uq_test}).round(4)
+\end{lstlisting}
+
+\begin{lstlisting}
+# Calibration curves: empirical vs nominal central-interval coverage (averaged over horizons and seeds)
+fig, axes = plt.subplots(1, 2, figsize=(11.5, 4.6), sharey=True)
+for ax, (title, qd, y) in zip(axes, [("validation", Q_VA, Y_VA), ("test", Q_TE, Y_TE)]):
+    ax.plot([0, 1], [0, 1], color=AXIS, linewidth=1)
+    for name, qs in qd.items():
+        cov = np.mean([[prob_metrics(q, y)[f"cov{l}"].mean() for l in LEVELS] for q in qs], 0)
+        ax.plot(LEVELS, cov, marker="o", markersize=4, color=UQ_COLORS[name], label=name, linewidth=1.6)
+    ax.set_xlim(0.05, 0.95)
+    ax.set_ylim(0, 1)
+    ax.set_xlabel("nominal coverage of the central interval")
+    ax.set_title(f"Calibration, {title} period")
+axes[0].set_ylabel("empirical coverage")
+axes[1].legend(fontsize=8, loc="upper left")
+fig.text(0.5, -0.02, "Points above the diagonal = intervals too wide (under-confident); below = too narrow "
+         "(over-confident).", ha="center", color=INK2, fontsize=8.5)
+plt.tight_layout()
+plt.show()
+\end{lstlisting}
+
+\subsection*{(a) Does uncertainty grow with the forecast horizon?}
+\begin{lstlisting}
+def per_horizon(qd, y, key):
+    return {name: np.mean([prob_metrics(q, y)[key] for q in qs], 0) for name, qs in qd.items()}
+
+
+w80, c80 = per_horizon(Q_TE, Y_TE, "width0.8"), per_horizon(Q_TE, Y_TE, "cov0.8")
+mae_h = per_horizon(Q_TE, Y_TE, "median MAE")
+fig, axes = plt.subplots(1, 3, figsize=(14, 4))
+x = np.arange(N_H)
+for name in Q_TE:
+    kw = dict(marker="o", color=UQ_COLORS[name], label=name, linewidth=1.6)
+    axes[0].plot(x, mae_h[name], **kw)
+    axes[1].plot(x, w80[name], **kw)
+    axes[2].plot(x, c80[name], **kw)
+axes[2].axhline(0.8, color=AXIS, linewidth=1)
+titles = ["Error of the median (test MAE)", "Mean width of the 80% interval", "Coverage of the 80% interval"]
+for ax, t in zip(axes, titles):
+    ax.set_xticks(x, H_LABELS)
+    ax.set_title(t)
+    ax.set_xlabel("horizon")
+axes[0].set_ylabel("occupancy rate")
+axes[2].legend(fontsize=7.5, loc="lower left")
+plt.tight_layout()
+plt.show()
+
+growth = pd.DataFrame({"MAE 3h / 30min": {n: mae_h[n][-1] / mae_h[n][0] for n in Q_TE},
+                       "width80 3h / 30min": {n: w80[n][-1] / w80[n][0] for n in Q_TE},
+                       "cov80 at 30 min": {n: c80[n][0] for n in Q_TE},
+                       "cov80 at 3 h": {n: c80[n][-1] for n in Q_TE}})
+growth.round(3)
+\end{lstlisting}
+
+\subsection*{(b) Does uncertainty grow when the input degrades?}
+\begin{lstlisting}
+CORRUPTIONS = {"drop recent k": (drop_recent, list(range(FINAL_CFG["L"] + 1)), 1),   # k = L: no same-day reading left
+               "drop random p": (drop_random, [0.0, 0.1, 0.2, 0.3, 0.5], 3),
+               "noise σ": (add_noise, [0.0, 0.02, 0.05, 0.10], 3)}
+spec = json.dumps({k: v[1:] for k, v in CORRUPTIONS.items()}, sort_keys=True)
+ROBUST_CACHE = Path("artifacts") / (f"robustness_{run_path(FINAL_CFG, 0, 'robust', None).stem}_"
+                                    f"{hashlib.sha1(spec.encode()).hexdigest()[:8]}.pkl")
+
+if ROBUST_CACHE.exists():
+    robust = pd.read_pickle(ROBUST_CACHE)
+else:
+    rows = []
+    for cname, (factory, levels, n_draws) in CORRUPTIONS.items():
+        for level in levels:
+            draws = 1 if level == 0 else n_draws
+            for draw in range(draws):
+                rng = np.random.default_rng(100 + draw)
+                X = make_inputs(FINAL_CFG, TE, corruption=factory(level), rng=rng)
+                qd, _, pts = all_quantiles(X)
+                # persistence on the same corrupted window (fallback: week-earlier value at the origin)
+                rng = np.random.default_rng(100 + draw)
+                vals = SAMPLES["hist"][TE, -FINAL_CFG["L"]:].copy()
+                v2, o2 = factory(level)(vals, ~np.isnan(vals), rng)
+                last = np.where(o2.any(1), locf(v2, o2)[:, -1], SAMPLES["lag"][TE, -1])
+                base = {"corruption": cname, "level": level, "draw": draw}
+                rows.append({**base, "method": "Persistence", "MAE": np.abs(last[:, None] - Y_TE).mean()})
+                rows.append({**base, "method": "Point LSTM", "MAE": np.mean([np.abs(p - Y_TE).mean() for p in pts])})
+                for name, qs in qd.items():
+                    ms = [prob_metrics(q, Y_TE) for q in qs]
+                    rows.append({**base, "method": name,
+                                 "MAE": np.mean([m["median MAE"].mean() for m in ms]),
+                                 "width80": np.mean([m["width0.8"].mean() for m in ms]),
+                                 "cov80": np.mean([m["cov0.8"].mean() for m in ms]),
+                                 "IS80": np.mean([m["IS0.8"].mean() for m in ms])})
+    robust = pd.DataFrame(rows).groupby(["corruption", "level", "method"], sort=False).mean(numeric_only=True)
+    robust = robust.drop(columns="draw").reset_index()
+    robust.to_pickle(ROBUST_CACHE)
+print(f"{len(robust)} rows (corruption x severity x method)")
+\end{lstlisting}
+
+\begin{lstlisting}
+SHOW_UQ = ["Quantile LSTM", "Quantile LSTM (mask-aware)", "MC dropout", "Deep ensemble", "CQR",
+           "Static residual intervals"]
+fig, axes = plt.subplots(3, 3, figsize=(14, 10), sharex="col")
+for j, cname in enumerate(CORRUPTIONS):
+    r = robust[robust["corruption"] == cname]
+    for i, metric in enumerate(["MAE", "width80", "cov80"]):
+        ax = axes[i, j]
+        names = SHOW_UQ + (["Persistence", "Point LSTM"] if metric == "MAE" else [])
+        for name in names:
+            rr = r[r["method"] == name]
+            color = UQ_COLORS.get(name, MUTED if name == "Persistence" else INK2)
+            ax.plot(rr["level"], rr[metric], marker="o", markersize=4, color=color, label=name, linewidth=1.6)
+        if metric == "cov80":
+            ax.axhline(0.8, color=AXIS, linewidth=1)
+        if i == 0:
+            ax.set_title(cname)
+        if i == 2:
+            ax.set_xlabel("severity")
+        ax.set_xticks(CORRUPTIONS[cname][1])
+axes[0, 0].set_ylabel("test MAE (median / point)")
+axes[1, 0].set_ylabel("mean width of 80% interval")
+axes[2, 0].set_ylabel("coverage of 80% interval")
+axes[0, 2].legend(fontsize=7.5, loc="upper left")
+fig.suptitle("Degraded test inputs: error, interval width and coverage", x=0.01, ha="left",
+             fontsize=11, fontweight="bold")
+plt.tight_layout(rect=(0, 0, 1, 0.97))
+plt.show()
+\end{lstlisting}
+
+\begin{lstlisting}
+# Summary at the most severe level of each corruption: growth of error vs growth of width, and coverage
+summ = []
+for cname, (_, levels, _) in CORRUPTIONS.items():
+    r = robust[robust["corruption"] == cname].set_index(["level", "method"])
+    for name in SHOW_UQ + ["Gaussian LSTM"]:
+        clean, worst = r.loc[(levels[0], name)], r.loc[(levels[-1], name)]
+        label = "drop recent: all same-day readings" if cname.startswith("drop recent") else f"{cname} = {levels[-1]}"
+        summ.append({"corruption": label, "method": name,
+                     "MAE growth": worst["MAE"] / clean["MAE"], "width80 growth": worst["width80"] / clean["width80"],
+                     "cov80 clean": clean["cov80"], "cov80 corrupted": worst["cov80"],
+                     "IS80 growth": worst["IS80"] / clean["IS80"]})
+pd.DataFrame(summ).set_index(["corruption", "method"]).round(3)
+\end{lstlisting}
+
+\subsection*{(c) Does uncertainty grow in the later temporal regime?}
+\begin{lstlisting}
+regime = []
+for name in Q_TE:
+    for period, qd, y in [("validation", Q_VA, Y_VA), ("test", Q_TE, Y_TE)]:
+        ms = [prob_metrics(q, y) for q in qd[name]]
+        regime.append({"method": name, "period": period,
+                       "median MAE": np.mean([m["median MAE"].mean() for m in ms]),
+                       "width80": np.mean([m["width0.8"].mean() for m in ms]),
+                       "cov80": np.mean([m["cov0.8"].mean() for m in ms]),
+                       "IS80": np.mean([m["IS0.8"].mean() for m in ms])})
+regime = pd.DataFrame(regime).pivot(index="method", columns="period")
+for col in ["median MAE", "width80"]:
+    regime[(col, "test / val")] = regime[(col, "test")] / regime[(col, "validation")]
+regime = regime.sort_index(axis=1)
+regime.round(4)
+\end{lstlisting}
+
+\begin{lstlisting}
+# Day by day across validation and test: does the predicted width track the realized error?
+days_vt = np.r_[SAMPLES["day"][VA], SAMPLES["day"][TE]]
+y_vt = np.r_[Y_VA, Y_TE]
+fig, axes = plt.subplots(1, 3, figsize=(15, 3.8), sharey=True)
+for ax, name in zip(axes, ["Quantile LSTM", "Deep ensemble", "Static residual intervals"]):
+    q = np.r_[Q_VA[name][0], Q_TE[name][0]]
+    err = np.abs(q[..., 9] - y_vt).mean(1)
+    half = ((q[..., -2] - q[..., 1]) / 2).mean(1)                       # half-width of the 80% interval
+    miss = ((y_vt < q[..., 1]) | (y_vt > q[..., -2])).mean(1)
+    d = pd.DataFrame({"day": days_vt, "err": err, "half": half, "miss": miss}).groupby("day").mean()
+    dates = DATES[d.index]
+    ax.plot(dates, d["err"], color=INK2, marker="o", markersize=3, linewidth=1.4, label="mean |error| of median")
+    ax.plot(dates, d["half"], color=UQ_COLORS[name], marker="o", markersize=3, linewidth=1.6,
+            label="mean half-width of 80% interval")
+    ax.axvline(DATES[SPLIT_OF_DAY == 2][0] - pd.Timedelta(hours=12), color=AXIS, linewidth=1)
+    ax.text(DATES[SPLIT_OF_DAY == 2][0], 0.97, " test →", transform=ax.get_xaxis_transform(),
+            color=INK2, fontsize=8, va="top")
+    ax.set_title(name)
+    ax.xaxis.set_major_formatter(mdates.DateFormatter("%b %d"))
+    ax.tick_params(axis="x", rotation=45, labelsize=8)
+axes[0].set_ylabel("occupancy rate")
+handles = [plt.Line2D([], [], color=INK2, marker="o", markersize=3, label="mean |error| of the median"),
+           plt.Line2D([], [], color=MUTED, marker="o", markersize=3,
+                      label="mean half-width of the 80% interval (method colour)")]
+fig.legend(handles=handles, loc="lower center", ncols=2, fontsize=8.5)
+plt.tight_layout(rect=(0, 0.07, 1, 1))
+plt.show()
+
+# Does a wider predicted interval mean a larger error? Spearman correlation per forecast, test period
+rows = {}
+for name, qs in Q_TE.items():
+    q = qs[0]
+    width = (q[..., -2] - q[..., 1]).ravel()
+    abs_e = np.abs(q[..., 9] - Y_TE).ravel()
+    bins = pd.qcut(width, 5, labels=False, duplicates="drop")
+    by_bin = pd.DataFrame({"b": bins, "e": abs_e, "w": width}).groupby("b").mean()
+    rows[name] = {"Spearman(width, |error|)": spearmanr(width, abs_e)[0],
+                  "|error| in narrowest 20%": by_bin["e"].iloc[0], "|error| in widest 20%": by_bin["e"].iloc[-1]}
+pd.DataFrame(rows).T.round(4)
+\end{lstlisting}
+
+\subsection*{Appendix: cold-start facility}
+\begin{lstlisting}
+cold_grid, _ = snap_to_grid(cold_raw)
+Y_COLD = np.full((1, N_DAYS, N_SLOTS), np.nan, dtype=np.float32)
+Y_COLD[0, cold_grid["day"].to_numpy(), cold_grid["slot"].to_numpy()] = cold_grid["y"].to_numpy()
+S_COLD = build_samples(Y_COLD, np.array([cold_raw["Capacity"].iloc[0]], dtype=np.float32), SPLIT_OF_DAY, weekly=False)
+S_COLD["fac"] = np.full_like(S_COLD["fac"], -1)                    # -1 = unknown facility -> neutral embedding
+IDX_COLD = np.arange(len(S_COLD["y"]))
+print(f"cold-start facility: {len(cold_grid)} readings on {cold_grid['day'].nunique()} days "
+      f"({', '.join(DATES[sorted(cold_grid['day'].unique())].strftime('%b %d'))}); "
+      f"{len(IDX_COLD)} usable forecast origins; mean occupancy {np.nanmean(Y_COLD):.3f}")
+
+def cold_scores(cfg, S, idx, y, neutral=False):
+    S2 = dict(S)
+    if neutral:
+        S2["fac"] = np.full_like(S["fac"], -1)
+    X = make_inputs(cfg, idx, S2)
+    maes = np.array([np.abs(predict_point(train_model(cfg, s)[0], X) - y).mean(0) for s in SEEDS])
+    return maes.mean(0), maes.mean(1).std(ddof=1)
+
+
+rows = {}
+y_cold = S_COLD["y"]
+rows[("cold-start facility", "Persistence")] = (np.abs(S_COLD["hist"][:, -1:] - y_cold).mean(0), np.nan)
+rows[("cold-start facility", "Core LSTM, neutral embedding")] = cold_scores(CORE_CFG, S_COLD, IDX_COLD, y_cold)
+rows[("cold-start facility", "Core LSTM, no facility input")] = cold_scores(NOFAC_CFG, S_COLD, IDX_COLD, y_cold)
+rows[("28 known facilities (test)", "Persistence")] = (np.abs(BASE_TE["Persistence"] - Y_TE).mean(0), np.nan)
+rows[("28 known facilities (test)", "Core LSTM, learned embedding")] = cold_scores(CORE_CFG, SAMPLES, TE, Y_TE)
+rows[("28 known facilities (test)", "Core LSTM, neutral embedding")] = cold_scores(CORE_CFG, SAMPLES, TE, Y_TE, neutral=True)
+rows[("28 known facilities (test)", "Core LSTM, no facility input")] = cold_scores(NOFAC_CFG, SAMPLES, TE, Y_TE)
+cold_tab = pd.DataFrame({k: {**dict(zip(MAE_COLS, m)), "MAE mean": m.mean(), "± std (seeds)": s}
+                         for k, (m, s) in rows.items()}).T
+cold_tab.round(4)
+\end{lstlisting}
+
+\begin{lstlisting}
+# One cold-start day: observed curve and forecasts from 09:00, 11:00 and 13:00
+X_cold_n = make_inputs(CORE_CFG, IDX_COLD, S_COLD)
+X_cold_0 = make_inputs(NOFAC_CFG, IDX_COLD, S_COLD)
+p_neutral = np.mean([predict_point(train_model(CORE_CFG, s)[0], X_cold_n) for s in SEEDS], 0)
+p_nofac = np.mean([predict_point(train_model(NOFAC_CFG, s)[0], X_cold_0) for s in SEEDS], 0)
+day = np.bincount(S_COLD["day"]).argmax()
+fig, ax = plt.subplots(figsize=(9, 3.6))
+ax.plot(np.arange(N_SLOTS), Y_COLD[0, day], color=INK, marker="o", markersize=3.5, linewidth=1.6, label="observed")
+for o in (2, 6, 10):
+    k = np.flatnonzero((S_COLD["day"] == day) & (S_COLD["origin"] == o))
+    if len(k) == 0:
+        continue
+    xs = np.r_[o, o + HORIZONS]
+    for p, color, lab in [(p_neutral, BLUE, "core LSTM, neutral embedding"), (p_nofac, ORANGE, "core LSTM, no facility input")]:
+        ax.plot(xs, np.r_[Y_COLD[0, day, o], p[k[0]]], color=color, marker="o", markersize=4, linewidth=1.4,
+                label=lab if o == 2 else None)
+ax.set_xticks(np.arange(0, N_SLOTS, 2), SLOT_LABELS[::2], fontsize=8)
+ax.set_ylabel("occupancy rate")
+ax.set_title(f"BHMBRTARC01 on {DATES[day]:%a %d %b}: forecasts for a facility the model has never seen")
+ax.legend(fontsize=8, loc="lower right")
+plt.tight_layout()
+plt.show()
+\end{lstlisting}
